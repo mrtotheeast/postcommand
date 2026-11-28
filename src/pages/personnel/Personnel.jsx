@@ -2,13 +2,15 @@ import { useState, useEffect, useMemo, useRef } from 'react'
 import { useAuth } from '../../context/AuthContext'
 import { supabase } from '../../lib/supabase'
 import { sendEmployeeInvite } from '../../lib/invites'
-import { returnEmployeeToActive, REACTIVATE_FROM } from '../../lib/employeeStatus'
+import { setEmployeeStatus, setUserRole, REACTIVATE_FROM, REASON_REQUIRED, permissionForStatus, permissionForActivation } from '../../lib/employeeStatus'
+import { usePermissions } from '../../hooks/usePermission'
+import { dbErrorMessage } from '../../lib/dbErrors'
 import { ROLE_LABELS, ROLE_LEVELS, buildRoleOptions, atLeast } from '../../config/roles'
 import Icon from '../../components/ui/Icon'
 import EmployeeProfile from './EmployeeProfile'
 import { useToast } from '../../components/ui/Toast'
 import { canAddOfficer, NPS_COMPANY_ID } from '../../lib/plans'
-import { saveEmployeeHr, createEmployeeSideRows } from '../../lib/employeeData'
+import { createEmployeeSideRows } from '../../lib/employeeData'
 import UpgradeModal from '../../components/ui/UpgradeModal'
 
 const ROLE_COLORS = {
@@ -279,7 +281,7 @@ export default function Personnel() {
       {selected && <EmployeeProfile emp={selected} allEmployees={filtered} activeTab={profileTab} onTabChange={setProfileTab} onNavigate={setSelected} canViewSensitive={canViewSensitive} canEdit={canEdit} onClose={()=>setSelected(null)} onRefresh={loadEmployees} profile={profile}/>}
       {showAdd && <AddEmployeeModal companyId={profile.company_id} onClose={()=>setShowAdd(false)} onSaved={()=>{setShowAdd(false);loadEmployees()}}/>}
       {showImport && <CSVImportModal companyId={profile.company_id} onClose={() => setShowImport(false)} onImported={() => { setShowImport(false); loadEmployees() }} />}
-      {statusModal && <EmployeeStatusModal emp={statusModal} profile={profile} onClose={()=>setStatusModal(null)} onDone={()=>{setStatusModal(null);loadEmployees()}}/>}
+      {statusModal && <EmployeeStatusModal emp={statusModal} onClose={()=>setStatusModal(null)} onDone={()=>{setStatusModal(null);loadEmployees()}}/>}
       {showUpgrade && <UpgradeModal planId={companyPlan} resource="officer" onClose={() => setShowUpgrade(false)} />}
       </>
       )}
@@ -553,19 +555,19 @@ function BulkConfirmModal({ action, count, companyId, selectedIds, employees, on
     try {
       let results
       if (action.type === 'set_status') {
-        const updates = { status: action.value }
-        let hrFields = null
-        if (action.value === 'suspended') { hrFields = { suspended_reason: reason||null }; updates.suspended_at = new Date().toISOString() }
-        else if (action.value === 'terminated') { hrFields = { terminated_reason: reason||null }; updates.terminated_at = new Date().toISOString() }
+        // set_employee_status sets timestamps, stores the reason and logs the change.
         results = await Promise.allSettled(selectedIds.map(async id => {
-          const { error } = await supabase.from('employee').update(updates).eq('id', id).eq('company_id', companyId)
+          const { error } = await setEmployeeStatus(id, action.value, REASON_REQUIRED.includes(action.value) ? reason : null)
           if (error) throw error
-          if (hrFields) await saveEmployeeHr(id, hrFields, companyId)
         }))
       } else if (action.type === 'set_armed') {
         results = await Promise.allSettled(selectedIds.map(id => supabase.from('employee').update({ is_armed: action.value }).eq('id', id).eq('company_id', companyId)))
       } else if (action.type === 'set_role') {
-        results = await Promise.allSettled(selectedIds.map(id => supabase.from('employee').update({ role }).eq('id', id).eq('company_id', companyId)))
+        // set_user_role updates employee.role and user_profile.role together.
+        results = await Promise.allSettled(selectedIds.map(async id => {
+          const { error } = await setUserRole(id, role, reason)
+          if (error) throw error
+        }))
       } else if (action.type === 'revoke_access') {
         results = await Promise.allSettled(selectedIds.map(id => supabase.from('employee').update({ has_app_access: false }).eq('id', id).eq('company_id', companyId)))
       } else if (action.type === 'invite') {
@@ -582,9 +584,11 @@ function BulkConfirmModal({ action, count, companyId, selectedIds, employees, on
       const ok = results.filter(r => r.status === 'fulfilled').length
       const fail = results.filter(r => r.status === 'rejected').length
       const total = results.length
+      const firstErr = results.find(r => r.status === 'rejected')?.reason
+      const why = firstErr ? ` ${dbErrorMessage(firstErr)}` : ''
       if (fail === 0) toast(`Updated ${ok} employee${ok!==1?'s':''}`, 'success')
-      else if (ok === 0) toast('Update failed — no employees were changed', 'error')
-      else toast(`Updated ${ok} of ${total} employees (${fail} failed)`, 'error')
+      else if (ok === 0) toast(`Update failed. No employees were changed.${why}`, 'error')
+      else toast(`Updated ${ok} of ${total} employees (${fail} failed).${why}`, 'error')
       onDone()
     } catch(e) {
       toast(e.message||'Something went wrong', 'error')
@@ -598,12 +602,12 @@ function BulkConfirmModal({ action, count, companyId, selectedIds, employees, on
 
   let title = '', body = null, canConfirm = true
   if (action.type === 'set_status') {
-    const labels = {active:'Active',inactive:'Inactive',probation:'Probation',on_leave:'On Leave',suspended:'Suspended',terminated:'Terminated'}
+    const labels = {active:'Active',inactive:'Inactive',on_leave:'On Leave',suspended:'Suspended',terminated:'Terminated',archived:'Archived'}
     title = `Set ${count} employee${count!==1?'s':''} to ${labels[action.value]||action.value}`
-    if (action.value === 'suspended' || action.value === 'terminated') {
+    if (REASON_REQUIRED.includes(action.value)) {
       body = (
         <div>
-          <div style={lbl}>{action.value==='suspended'?'Reason for suspension':'Reason for termination'}</div>
+          <div style={lbl}>{{suspended:'Reason for suspension',terminated:'Reason for termination',archived:'Reason for archiving'}[action.value]}</div>
           <textarea value={reason} onChange={e=>setReason(e.target.value)} placeholder="Required..." rows={3}
             style={{...inpStyle,cursor:'text',resize:'vertical',lineHeight:1.5,fontFamily:'var(--font-body)'}}/>
         </div>
@@ -620,6 +624,9 @@ function BulkConfirmModal({ action, count, companyId, selectedIds, employees, on
         <select value={role} onChange={e=>setRole(e.target.value)} style={inpStyle}>
           {roleOptions.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}
         </select>
+        <div style={{...lbl,marginTop:'12px'}}>Reason (optional)</div>
+        <textarea value={reason} onChange={e=>setReason(e.target.value)} rows={2}
+          style={{...inpStyle,cursor:'text',resize:'vertical',lineHeight:1.5,fontFamily:'var(--font-body)'}}/>
         <div style={{fontSize:'11px',color:'var(--text-muted)',marginTop:'8px',lineHeight:1.5}}>Permission changes take effect at each employee's next login.</div>
       </div>
     )
@@ -676,6 +683,7 @@ function BulkActionBar({ count, companyId, selectedIds, employees, filtered, set
   const [open, setOpen] = useState(false)
   const [modal, setModal] = useState(null)
   const dropRef = useRef(null)
+  const { can: statusCan } = usePermissions(STATUS_PERMISSION_KEYS)
 
   useEffect(() => {
     if (!open) return
@@ -698,14 +706,14 @@ function BulkActionBar({ count, companyId, selectedIds, employees, filtered, set
 
   function pick(type, value) { setOpen(false); setModal({ type, value }) }
 
+  // 'probation' is not a status set_employee_status accepts, so it is not offered in bulk.
   const SECTIONS = [
     { label:'Status', items:[
       { label:'Set Active',        action:()=>pick('set_status','active') },
       { label:'Set Inactive',      action:()=>pick('set_status','inactive') },
-      { label:'Set Probation',     action:()=>pick('set_status','probation') },
       { label:'Place on Leave',    action:()=>pick('set_status','on_leave') },
-      { label:'Suspend…',          action:()=>pick('set_status','suspended') },
-      { label:'Terminate…',        action:()=>pick('set_status','terminated') },
+      ...(statusCan['employees.suspend']   ? [{ label:'Suspend…',   action:()=>pick('set_status','suspended') }] : []),
+      ...(statusCan['employees.terminate'] ? [{ label:'Terminate…', action:()=>pick('set_status','terminated') }] : []),
     ]},
     { label:'Permissions', items:[
       { label:'Change Role…',      action:()=>pick('set_role') },
@@ -1000,17 +1008,31 @@ const STATUS_OPTIONS = [
   { id:'on_leave',   label:'Place on Leave',           description:'Employee is on approved leave. Status can be reversed when they return.',                               color:'var(--color-info,#5b9fe0)',icon:'calendar', requiresNote:true,  noteLabel:'Leave reason (type, notes)', reversible:true },
   { id:'suspended',  label:'Suspend Employee',          description:'Temporarily suspends access. Employee remains in the system and can be reinstated.',                   color:'var(--color-warning)',  icon:'minus-circle', requiresNote:true,  noteLabel:'Reason for suspension', reversible:true },
   { id:'terminated', label:'Terminate Employment',      description:'Ends employment. The record is retained for legal and payroll compliance. Can be reversed by a rehire.',                       color:'var(--color-danger)',   icon:'x',  requiresNote:true,  noteLabel:'Reason for termination', reversible:true },
-  { id:'archived',   label:'Archive Employee',          description:'Hides from active lists. Record is preserved and can be restored at any time.',                        color:'var(--text-muted)',     icon:'archive', requiresNote:false, reversible:true },
-  { id:'deleted',    label:'Permanently Delete',        description:'IRREVERSIBLE. All data will be permanently deleted and cannot be recovered. This cannot be undone.',   color:'#dc2626',               icon:'trash-2', requiresNote:true,  noteLabel:'Type DELETE to confirm', reversible:false, requiresConfirmText:'DELETE' },
+  { id:'archived',   label:'Archive Employee',          description:'Hides from active lists. Record is preserved and can be restored at any time.',                        color:'var(--text-muted)',     icon:'archive', requiresNote:true,  noteLabel:'Reason for archiving', reversible:true },
+  { id:'deleted',    label:'Permanently Delete',        description:'IRREVERSIBLE. All data will be permanently deleted and cannot be recovered. This cannot be undone.',   color:'#dc2626',               icon:'trash-2', requiresNote:true,  noteLabel:'This cannot be undone. Type DELETE to confirm', reversible:false, requiresConfirmText:'DELETE' },
 ]
 
-function EmployeeStatusModal({ emp, profile, onClose, onDone }) {
+const ACTIVATE_OPTION_STATUS = { reactivate:'active', rehire:'active', restore:'active' }
+const STATUS_PERMISSION_KEYS = ['employees.suspend','employees.terminate','employees.archive','employees.rehire']
+
+// Permission key that must be granted for an option to be offered (null = no extra key).
+function optionPermission(optId, currentStatus) {
+  if (optId === 'reactivate') return permissionForActivation(currentStatus)
+  if (optId === 'rehire')     return 'employees.rehire'
+  if (optId === 'restore')    return 'employees.archive'
+  return permissionForStatus(optId)
+}
+
+function EmployeeStatusModal({ emp, onClose, onDone }) {
   const toast = useToast()
   const [selected, setSelected] = useState(null)
   const [note, setNote]         = useState('')
   const [saving, setSaving]     = useState(false)
   const [error, setError]       = useState(null)
-  const options = STATUS_OPTIONS.filter(o => o.showFor ? o.showFor.includes(emp.status) : o.id !== emp.status)
+  const { can } = usePermissions(STATUS_PERMISSION_KEYS)
+  const options = STATUS_OPTIONS
+    .filter(o => o.showFor ? o.showFor.includes(emp.status) : o.id !== emp.status)
+    .filter(o => { const key = optionPermission(o.id, emp.status); return !key || can[key] })
   const opt = options.find(o => o.id === selected)
 
   const canConfirm = opt && (
@@ -1023,43 +1045,21 @@ function EmployeeStatusModal({ emp, profile, onClose, onDone }) {
     if (!opt) return
     setSaving(true); setError(null)
     try {
-      // Back to active: same shared helper as the profile-header buttons (update + change log).
-      if (opt.id === 'reactivate' || opt.id === 'rehire' || opt.id === 'restore') {
-        const { error: actErr } = await returnEmployeeToActive(emp, { mode: opt.id, actor: profile })
-        if (actErr) throw new Error(actErr.message)
-        toast({ reactivate:'Employee reactivated', rehire:'Employee rehired', restore:'Employee restored' }[opt.id], 'info')
-        onDone()
-        return
-      }
       if (opt.id === 'deleted') {
+        // Direct delete; the database may refuse (e.g. records under the 7-year retention hold).
         const { error: delErr } = await supabase.from('employee').delete().eq('id', emp.id).eq('company_id', emp.company_id)
-        if (delErr) throw new Error(delErr.message)
-      } else if (opt.id === 'on_leave') {
-        const { error: updErr } = await supabase.from('employee')
-          .update({ status: 'on_leave' })
-          .eq('id', emp.id).eq('company_id', emp.company_id)
-        if (updErr) throw new Error(updErr.message)
+        if (delErr) throw delErr
+        toast('Employee permanently deleted', 'info')
       } else {
-        const { error: updErr } = await supabase.from('employee')
-          .update({ status: opt.id, [`${opt.id}_at`]: new Date().toISOString() })
-          .eq('id', emp.id).eq('company_id', emp.company_id)
-        if (updErr) throw new Error(updErr.message)
-        // suspended_reason / terminated_reason / archived_reason live in employee_hr
-        await saveEmployeeHr(emp.id, { [`${opt.id}_reason`]: note||null }, emp.company_id)
+        // set_employee_status sets timestamps, writes the reason to employee_hr and logs the change.
+        const status = ACTIVATE_OPTION_STATUS[opt.id] || opt.id
+        const { error: stErr } = await setEmployeeStatus(emp.id, status, status === 'active' ? null : note)
+        if (stErr) throw stErr
+        toast({ reactivate:'Employee reactivated', rehire:'Employee rehired', restore:'Employee restored' }[opt.id] || 'Employee status updated', 'info')
       }
-      // Log the change
-      const { logChange } = await import('../../lib/changeLog.js')
-      await logChange({
-        companyId: emp.company_id, employeeId: emp.id,
-        changedById: profile.id, changedByName: `${profile.first_name} ${profile.last_name}`, changedByRole: profile.role,
-        fieldName: 'status', fieldLabel: 'Employment Status',
-        oldValue: emp.status, newValue: opt.id,
-        changeType: 'status_change', notes: note||null,
-      })
-      toast('Employee status updated', 'info')
       onDone()
     } catch(e) {
-      setError(friendlyError(e))
+      setError(dbErrorMessage(e))
     } finally {
       setSaving(false)
     }

@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react'
 import { supabase } from '../../lib/supabase'
 import { sendEmployeeInvite } from '../../lib/invites'
-import { returnEmployeeToActive, REACTIVATE_FROM } from '../../lib/employeeStatus'
+import { returnEmployeeToActive, setUserRole, permissionForActivation, REACTIVATE_FROM } from '../../lib/employeeStatus'
+import { dbErrorMessage } from '../../lib/dbErrors'
 import { useAuth } from '../../context/AuthContext'
 import { ROLE_LABELS, buildRoleOptions, atLeast } from '../../config/roles'
 import { logChange, logFieldChanges } from '../../lib/changeLog'
@@ -389,13 +390,13 @@ function EmpEditModal({ emp, onClose, onSaved }) {
   const toast = useToast()
   const { profile } = useAuth()
   const roleOptions = buildRoleOptions(profile?.company)
-  const STATUS_LIST = ['active','inactive','probation','suspended','terminated']
   const EMP_TYPES  = ['full_time','part_time','contract','1099']
   // phone_number lives in employee_private, notes in employee_hr. Only edit them if RLS returned the row.
+  // Status is changed only through the Change Status dialog (set_employee_status), not here.
   const [form, setForm] = useState({
     first_name: emp.first_name||'', last_name: emp.last_name||'', middle_name: emp.middle_name||'',
     email: emp.email||'', phone_number: emp.phone_number||'', position_title: emp.position_title||'',
-    role: emp.role||'officer', status: emp.status||'active', employment_type: emp.employment_type||'full_time',
+    role: emp.role||'officer', employment_type: emp.employment_type||'full_time',
     is_armed: emp.is_armed||false, has_app_access: emp.has_app_access||false,
     hire_date: emp.hire_date||'', notes: emp.notes||'', employee_id_number: emp.employee_id_number||'',
   })
@@ -413,16 +414,21 @@ function EmpEditModal({ emp, onClose, onSaved }) {
         first_name:form.first_name.trim(), last_name:form.last_name.trim(),
         middle_name:form.middle_name.trim()||null, email:form.email.trim()||null,
         position_title:form.position_title.trim()||null,
-        role:form.role, status:form.status, employment_type:form.employment_type,
+        employment_type:form.employment_type,
         is_armed:form.is_armed, has_app_access:form.has_app_access,
         hire_date:form.hire_date||null,
         employee_id_number:form.employee_id_number.trim()||null,
       }).eq('id', emp.id)
       if (error) throw error
+      // set_user_role updates employee.role and user_profile.role together.
+      if (form.role !== emp.role) {
+        const { error: roleErr } = await setUserRole(emp.id, form.role, null)
+        if (roleErr) throw roleErr
+      }
       if (emp.hasPrivate && phone !== (emp.phone_number||null)) await saveEmployeePrivate(emp.id, { phone_number: phone }, emp.company_id)
       if (emp.hasHr && notes !== (emp.notes||null)) await saveEmployeeHr(emp.id, { notes }, emp.company_id)
     } catch (e) {
-      toast(friendlyError(e), 'error')
+      toast(dbErrorMessage(e), 'error')
       setSaving(false)
       return
     }
@@ -437,7 +443,6 @@ function EmpEditModal({ emp, onClose, onSaved }) {
           email:           { label:'Email',           changeType:'field_update' },
           ...(emp.hasPrivate ? { phone_number: { label:'Phone', changeType:'field_update' } } : {}),
           role:            { label:'Role',             changeType:'field_update' },
-          status:          { label:'Status',           changeType:'status_change' },
           position_title:  { label:'Position Title',   changeType:'field_update' },
           employment_type: { label:'Employment Type',  changeType:'field_update' },
         }
@@ -464,7 +469,6 @@ function EmpEditModal({ emp, onClose, onSaved }) {
             <div><div style={lbl}>Position Title</div><input style={inp} value={form.position_title} onChange={e=>setF('position_title',e.target.value)}/></div>
             <div><div style={lbl}>Employee ID</div><input style={inp} value={form.employee_id_number} onChange={e=>setF('employee_id_number',e.target.value)}/></div>
             <div><div style={lbl}>Role</div><select style={{...inp,cursor:'pointer'}} value={form.role} onChange={e=>setF('role',e.target.value)}>{roleOptions.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select></div>
-            <div><div style={lbl}>Status</div><select style={{...inp,cursor:'pointer'}} value={form.status} onChange={e=>setF('status',e.target.value)}>{STATUS_LIST.map(s=><option key={s} value={s}>{s}</option>)}</select></div>
             <div><div style={lbl}>Employment Type</div><select style={{...inp,cursor:'pointer'}} value={form.employment_type} onChange={e=>setF('employment_type',e.target.value)}>{EMP_TYPES.map(t=><option key={t} value={t}>{t.replace('_',' ')}</option>)}</select></div>
             <div><div style={lbl}>Hire Date</div><input style={inp} type="date" value={form.hire_date} onChange={e=>setF('hire_date',e.target.value)}/></div>
           </div>
@@ -513,10 +517,14 @@ export default function EmployeeProfile({ emp: listEmp, allEmployees, activeTab,
   useEffect(() => { setStatusDone(null) }, [emp.id])
   const empStatus = statusDone || emp.status
   // In the header (not the Overview tab) so they show on every tab without scrolling.
-  // Same gate as Suspend / Terminate (canEdit = lieutenant and above, from Personnel).
-  const canReactivate = canEdit && REACTIVATE_FROM.includes(empStatus)
-  const canRehire     = canEdit && empStatus === 'terminated'
-  const canRestore    = canEdit && empStatus === 'archived'
+  // Lieutenant and above (canEdit, from Personnel) plus the database permission for
+  // leaving the current status: suspend for suspended, rehire for terminated, archive for archived.
+  const activationKey = permissionForActivation(empStatus)
+  const canActivateFrom = usePermission(activationKey)
+  const activationAllowed = !activationKey || canActivateFrom
+  const canReactivate = canEdit && activationAllowed && REACTIVATE_FROM.includes(empStatus)
+  const canRehire     = canEdit && activationAllowed && empStatus === 'terminated'
+  const canRestore    = canEdit && activationAllowed && empStatus === 'archived'
   const rc = ROLE_COLORS[emp.role] || ROLE_COLORS.officer
   const sc = STATUS_COLORS[empStatus] || STATUS_COLORS.inactive
   const ini = `${emp.first_name?.[0]??''}${emp.last_name?.[0]??''}`.toUpperCase()
@@ -535,10 +543,10 @@ export default function EmployeeProfile({ emp: listEmp, allEmployees, activeTab,
   async function returnToActive(mode) {
     if (mode === 'rehire' && !window.confirm(`Rehire ${emp.first_name} ${emp.last_name}? Their status will be set to Active and the termination details will be cleared.`)) return
     setReactivating(true)
-    const { error } = await returnEmployeeToActive({ ...emp, status: empStatus }, { mode, actor: profile })
+    const { error } = await returnEmployeeToActive(emp)
     if (error) {
       setReactivating(false)
-      toast(friendlyError(error), 'error')
+      toast(dbErrorMessage(error), 'error')
       return
     }
     setReactivating(false)

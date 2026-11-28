@@ -6,7 +6,8 @@ import { ROLE_LABELS } from '../../config/roles'
 import Icon from '../../components/ui/Icon'
 import { useToast } from '../../components/ui/Toast'
 import { dbErrorMessage } from '../../lib/dbErrors'
-import { returnEmployeeToActive, activationModeFor } from '../../lib/employeeStatus'
+import { returnEmployeeToActive, permissionForActivation } from '../../lib/employeeStatus'
+import { usePermissions } from '../../hooks/usePermission'
 
 const s = {
   page:     { padding:'24px', maxWidth:'1100px', animation:'fadeIn 200ms ease' },
@@ -59,7 +60,7 @@ export default function Archived() {
         />
       </div>
 
-      {tab === 'employees' && <ArchivedEmployees companyId={profile.company_id} profile={profile} search={search} acting={acting} setActing={setActing} />}
+      {tab === 'employees' && <ArchivedEmployees companyId={profile.company_id} search={search} acting={acting} setActing={setActing} />}
       {tab === 'sites'     && <ArchivedSites     companyId={profile.company_id} search={search} acting={acting} setActing={setActing} />}
       {tab === 'incidents' && <ArchivedIncidents  companyId={profile.company_id} search={search} acting={acting} setActing={setActing} />}
       {tab === 'clients'   && <ArchivedClients    companyId={profile.company_id} search={search} acting={acting} setActing={setActing} />}
@@ -69,8 +70,10 @@ export default function Archived() {
 
 // ── Archived Employees ────────────────────────────────────────────────────────
 
-function ArchivedEmployees({ companyId, profile, search, acting, setActing }) {
+function ArchivedEmployees({ companyId, search, acting, setActing }) {
   const toast = useToast()
+  const { can } = usePermissions(['employees.rehire', 'employees.archive', 'employees.suspend'])
+  const canRestoreFrom = status => { const key = permissionForActivation(status); return !key || can[key] }
   const [employees, setEmployees] = useState([])
   const [loading, setLoading]     = useState(true)
 
@@ -96,8 +99,8 @@ function ArchivedEmployees({ companyId, profile, search, acting, setActing }) {
     // Restoring a terminated employee is a rehire: confirm first (same wording as the profile Rehire button).
     if (emp.status === 'terminated' && !window.confirm(`Rehire ${emp.first_name} ${emp.last_name}? Their status will be set to Active and the termination details will be cleared.`)) return
     setActing(emp.id)
-    // Same shared helper as the Personnel dialog and profile header (update + change log).
-    const { error } = await returnEmployeeToActive(emp, { mode: activationModeFor(emp.status), actor: profile })
+    // set_employee_status(..., 'active'): same path as the Personnel dialog and profile header.
+    const { error } = await returnEmployeeToActive(emp)
     setActing(null)
     if (error) { toast(dbErrorMessage(error), 'error'); return }
     toast(`${emp.first_name} ${emp.last_name} restored`)
@@ -105,10 +108,15 @@ function ArchivedEmployees({ companyId, profile, search, acting, setActing }) {
   }
 
   async function hardDelete(emp) {
-    if (!window.confirm(`Permanently delete ${emp.first_name} ${emp.last_name}? This cannot be undone.`)) return
+    const typed = window.prompt(`Permanently delete ${emp.first_name} ${emp.last_name}?\n\nAll of their data will be erased. This cannot be undone.\n\nType DELETE to confirm.`)
+    if (typed?.trim() !== 'DELETE') return
     setActing(emp.id)
-    await supabase.from('employee').delete().eq('id', emp.id)
-    setActing(null); load()
+    // The database may refuse, e.g. while records are under the 7-year retention hold.
+    const { error } = await supabase.from('employee').delete().eq('id', emp.id).eq('company_id', companyId)
+    setActing(null)
+    if (error) { toast(dbErrorMessage(error), 'error'); return }
+    toast(`${emp.first_name} ${emp.last_name} permanently deleted`)
+    load()
   }
 
   const filtered = employees.filter(e => {
@@ -141,9 +149,9 @@ function ArchivedEmployees({ companyId, profile, search, acting, setActing }) {
             </div>
             <span style={{ ...s.pill, background:`${STATUS_COLORS[emp.status]}22`, color:STATUS_COLORS[emp.status] }}>{emp.status?.toUpperCase()}</span>
             <div style={{ display:'flex', gap:'6px', flexShrink:0 }}>
-              <button style={{ ...s.restoreBtn, opacity:acting===emp.id?0.6:1 }} onClick={()=>restore(emp)} disabled={acting===emp.id}>
+              {canRestoreFrom(emp.status) && <button style={{ ...s.restoreBtn, opacity:acting===emp.id?0.6:1 }} onClick={()=>restore(emp)} disabled={acting===emp.id}>
                 <Icon name="refresh-cw" size={12}/>{acting===emp.id?'...':'RESTORE'}
-              </button>
+              </button>}
               <button style={{ ...s.deleteBtn, opacity:acting===emp.id?0.6:1 }} onClick={()=>hardDelete(emp)} disabled={acting===emp.id}>
                 <Icon name="trash-2" size={12}/>DELETE
               </button>

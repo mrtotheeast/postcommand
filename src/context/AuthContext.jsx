@@ -142,18 +142,18 @@ export function AuthProvider({ children }) {
         if (!profile.first_name && user?.email) {
           const { data: emp } = await withTimeout(
             supabase.from('employee')
-              .select('first_name, last_name, company_id, role')
+              .select('first_name, last_name, company_id')
               .eq('email', user.email)
               .maybeSingle(),
             'employee name-backfill SELECT'
           )
           if (emp?.first_name) {
+            // Name and company only. Roles change through set_user_role, never at login.
             withTimeout(
               supabase.from('user_profile').update({
                 first_name: emp.first_name,
                 last_name:  emp.last_name  || profile.last_name,
                 company_id: emp.company_id || profile.company_id,
-                role:       emp.role       || profile.role,
               }).eq('id', userId),
               'user_profile name-backfill UPDATE'
             ).catch(() => {})
@@ -328,7 +328,8 @@ export function AuthProvider({ children }) {
             first_name: meta?.first_name || '',
             last_name:  meta?.last_name  || '',
             company_id: meta?.company_id || null,
-            role:       meta?.role       || 'officer',
+            // Never take a role from user_metadata: the signing-up user controls it.
+            role:       'officer',
           }
           try {
             await withTimeout(
@@ -340,22 +341,6 @@ export function AuthProvider({ children }) {
           }
           profile = fresh
         }
-      }
-
-      // Last-resort guard: platform owner must always load as super_admin.
-      // Fires when the RLS circular-dependency causes user_profile to return no rows,
-      // pushing loadProfile into the fallback which assigns role 'officer'.
-      if (profile && user?.email === 'justin.ashe@nationwidepolice.com' && profile.role !== 'super_admin') {
-        console.log('[Auth] GUARD: correcting role to super_admin for platform owner')
-        profile = { ...profile, role: 'super_admin', company_id: profile.company_id || NPS_COMPANY_ID }
-        ;(async () => {
-          try {
-            await supabase.from('user_profile')
-              .upsert({ id: userId, role: 'super_admin', company_id: NPS_COMPANY_ID }, { onConflict: 'id' })
-          } catch (e) {
-            console.warn('[Auth] profile upsert failed:', e?.message)
-          }
-        })()
       }
 
       // Merge custom ranks into ROLE_LEVELS so atLeast() and all level-based
