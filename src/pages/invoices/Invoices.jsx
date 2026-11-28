@@ -6,6 +6,7 @@ import Icon from '../../components/ui/Icon'
 import { exportInvoicePDF } from '../../lib/pdfExport'
 import { useToast } from '../../components/ui/Toast'
 import { INVOICE_STATUSES } from '../../lib/constants'
+import { usePermission } from '../../hooks/usePermission'
 
 const STATUS = {
   draft:       { label:'Draft',       bg:'var(--border)',              color:'var(--text-muted)' },
@@ -64,6 +65,7 @@ function nextInvoiceNumber(invoices) {
 
 export default function Invoices() {
   const { profile } = useAuth()
+  const canEdit = usePermission('invoices.edit')
   const toast = useToast()
   const [invoices, setInvoices]   = useState([])
   const [loading, setLoading]     = useState(true)
@@ -209,7 +211,7 @@ export default function Invoices() {
           <option value="all">All Status</option>
           {Object.entries(STATUS).map(([k,v]) => <option key={k} value={k}>{v.label}</option>)}
         </select>
-        <button style={s.addBtn} onClick={() => setEditing('new')}><Icon name="plus" size={15} />NEW INVOICE</button>
+        {canEdit && <button style={s.addBtn} onClick={() => setEditing('new')}><Icon name="plus" size={15} />NEW INVOICE</button>}
       </div>
 
       <div style={{ background:'var(--bg-card)', border:'1px solid var(--border-subtle)', borderRadius:'var(--radius-md)', overflow:'hidden' }}>
@@ -248,7 +250,7 @@ export default function Invoices() {
                   </div>
                 </td>
                 <td style={s.td} onClick={e => e.stopPropagation()}>
-                  <div style={{ display:'flex', gap:'6px' }}>
+                  {canEdit && <div style={{ display:'flex', gap:'6px' }}>
                     {inv.status === 'draft' && (
                       <button style={{ ...s.ghostBtn, height:'32px', padding:'0 10px', fontSize:'11px' }} onClick={() => updateStatus(inv.id,'sent')}>
                         MARK SENT
@@ -262,7 +264,7 @@ export default function Invoices() {
                     {inv.client_email && inv.status !== 'paid' && inv.status !== 'void' && (
                       <SplitSendButton inv={inv} onSendNow={sendInvoice} size="sm" company={company} />
                     )}
-                  </div>
+                  </div>}
                 </td>
               </tr>
             ))}
@@ -274,7 +276,7 @@ export default function Invoices() {
       </div>
 
       {editing && <InvoiceFormModal invoices={invoices} mode={editing === 'new' ? 'new' : 'edit'} invoice={editing === 'new' ? null : editing} companyId={profile.company_id} company={company} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load() }} />}
-      {viewing && <InvoiceDetailModal invoice={viewing} company={company} onClose={() => setViewing(null)} onEdit={() => { setEditing(viewing); setViewing(null) }} onDelete={deleteInvoice} onStatusChange={(id,st) => { updateStatus(id,st); setViewing(null) }} onSend={sendInvoice} viewLogs={allViewLogs.filter(l => l.invoice_id === viewing.id)} />}
+      {viewing && <InvoiceDetailModal invoice={viewing} company={company} onClose={() => setViewing(null)} onEdit={() => { setEditing(viewing); setViewing(null) }} onDelete={deleteInvoice} onStatusChange={(id,st) => { updateStatus(id,st); setViewing(null) }} onSend={sendInvoice} viewLogs={allViewLogs.filter(l => l.invoice_id === viewing.id)} canEdit={canEdit} />}
     </div>
   )
 }
@@ -817,7 +819,7 @@ function InvoicePreviewModal({ invoice, onClose, onSend }) {
 
 // ── Invoice Detail / Print ────────────────────────────────────────────────────
 
-function InvoiceDetailModal({ invoice, company, onClose, onEdit, onDelete, onStatusChange, onSend, viewLogs = [] }) {
+function InvoiceDetailModal({ invoice, company, onClose, onEdit, onDelete, onStatusChange, onSend, viewLogs = [], canEdit = false }) {
   const items = invoice.invoice_item || []
   const [nudging, setNudging] = useState(false)
   const [nudgeMsg, setNudgeMsg] = useState(null)
@@ -974,7 +976,7 @@ function InvoiceDetailModal({ invoice, company, onClose, onEdit, onDelete, onSta
           </>
         )}
 
-        <div style={{ display:'flex', gap:'8px', flexWrap:'wrap', borderTop:'1px solid var(--border)', paddingTop:'16px' }}>
+        {canEdit && <div style={{ display:'flex', gap:'8px', flexWrap:'wrap', borderTop:'1px solid var(--border)', paddingTop:'16px' }}>
           {invoice.client_email && onSend && invoice.status !== 'paid' && invoice.status !== 'void' && (
             <SplitSendButton inv={invoice} onSendNow={onSend} size="md" company={company} />
           )}
@@ -986,7 +988,7 @@ function InvoiceDetailModal({ invoice, company, onClose, onEdit, onDelete, onSta
           )}
           {invoice.status !== 'void'   && <button style={s.ghostBtn}  onClick={onEdit}><Icon name="edit-2" size={13} />EDIT</button>}
           <button style={s.dangerBtn} onClick={() => { if (window.confirm('Delete this invoice?')) onDelete(invoice.id) }}><Icon name="trash-2" size={13} />DELETE</button>
-        </div>
+        </div>}
       </div>
     </div>
     {showPdfPreview && <PdfPreviewModal invoice={invoice} onClose={() => setShowPdfPreview(false)} />}

@@ -6,6 +6,7 @@ import { ROLE_LABELS, atLeast } from '../../config/roles'
 import Icon from '../../components/ui/Icon'
 import SignaturePad from '../../components/ui/SignaturePad'
 import { useToast } from '../../components/ui/Toast'
+import { usePermissions } from '../../hooks/usePermission'
 
 const DOC_TYPES = [
   { value: 'guard_license',    label: 'Guard License / SORA' },
@@ -76,7 +77,11 @@ function complianceScore(docs) {
 export default function HR() {
   const { profile } = useAuth()
   const isMobile = window.innerWidth < 640
-  const [tab, setTab]             = useState('documents')
+  const [tabState, setTab]        = useState('documents')
+  // Employee documents (can include medical) need hr.documents; others land on Write-Ups.
+  const { can: perm, loading: permLoading } = usePermissions(['hr.documents'])
+  const canDocs = perm['hr.documents']
+  const tab = tabState === 'documents' && !canDocs ? (permLoading ? null : 'writeups') : tabState
   const [employees, setEmployees]   = useState([])
   const [docs, setDocs]             = useState([])
   const [writeups, setWriteups]     = useState([])
@@ -179,8 +184,8 @@ export default function HR() {
 
       <div style={{...s.tabs, overflowX:'auto'}}>
         {[
-          { id: 'documents',    label: 'Documents' },
-          { id: 'writeups',     label: `Write-Ups (${writeups.length})` },
+          ...(canDocs ? [{ id: 'documents', label: 'Documents' }] : []),
+          { id: 'writeups',    label: `Write-Ups (${writeups.length})` },
           { id: 'onboarding',   label: `Onboarding (${onboarding.length})` },
           { id: 'violations',   label: 'Geofence Violations' },
           { id: 'recognition',  label: 'Recognition' },

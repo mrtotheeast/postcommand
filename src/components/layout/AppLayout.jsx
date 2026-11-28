@@ -3,7 +3,8 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
 import { useTheme } from '../../context/ThemeContext'
 import { useNotifications } from '../../context/NotificationContext'
-import { NAV_ITEMS, ROLE_LABELS, ROLE_LEVELS, atLeast } from '../../config/roles'
+import { NAV_ITEMS, NAV_PERMISSION_KEYS, ROLE_LABELS, ROLE_LEVELS, atLeast } from '../../config/roles'
+import { usePermissions } from '../../hooks/usePermission'
 import { isNative } from '../../lib/platform'
 import { supabase } from '../../lib/supabase'
 import Icon from '../ui/Icon'
@@ -189,6 +190,7 @@ export default function AppLayout({ children }) {
   }, [])
 
   const native = isNative()
+  const { can: navCan } = usePermissions(NAV_PERMISSION_KEYS)
   const visibleSections = useMemo(() => {
     const MILITARY = new Set(['officer','corporal','sergeant','lieutenant','chief'])
     // Veto applies whenever the EFFECTIVE role being evaluated is a custom slug.
@@ -200,6 +202,7 @@ export default function AppLayout({ children }) {
         items: sec.items.filter(item => {
           if (native && item.hideOnNative) return false
           if (item.hideInSidebar) return false
+          if (item.permission && !navCan[item.permission]) return false   // database has_permission
           if (item.id === 'admin') return isPlatformAdmin   // Platform: platform-owner company only
           // Accounting: the permission matrix can hide or add nav items.
           if (role === 'accounting' && customRolePerms) {
@@ -226,7 +229,7 @@ export default function AppLayout({ children }) {
         }),
       }))
       .filter(sec => sec.items.length > 0)
-  }, [role, native, customRolePerms, isPlatformAdmin])
+  }, [role, native, customRolePerms, isPlatformAdmin, navCan])
 
   const initials = profile ? `${profile.first_name?.[0]??''}${profile.last_name?.[0]??''}`.toUpperCase() || 'U' : 'U'
   const pageTitle = visibleSections.flatMap(s => s.items).find(item => location.pathname.startsWith(item.path))?.label ?? 'Command Center'

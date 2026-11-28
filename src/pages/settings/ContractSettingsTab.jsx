@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from 'react'
 import { useAuth } from '../../context/AuthContext'
 import { supabase } from '../../lib/supabase'
 import { CONTRACT_ROLES } from '../../config/roles'
+import { usePermission } from '../../hooks/usePermission'
 import { dbErrorMessage } from '../../lib/dbErrors'
 import { dollarsToCents, centsToDollars, percentToBps, bpsToPercent, decimalString, wholeNumber } from '../../lib/moneyInput'
 import Icon from '../../components/ui/Icon'
@@ -127,7 +128,8 @@ export default function ContractSettingsTab() {
   const { profile, effectiveRole: role } = useAuth()   // View As aware
   const toast = useToast()
   const companyId = profile?.company_id
-  const canEdit = CONTRACT_ROLES.includes(role)
+  const canManageRates = usePermission('rates.manage')
+  const canEdit = CONTRACT_ROLES.includes(role) && canManageRates
 
   const [loading,  setLoading]  = useState(true)
   const [settings, setSettings] = useState([])

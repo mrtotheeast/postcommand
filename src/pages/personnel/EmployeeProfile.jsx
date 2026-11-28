@@ -9,6 +9,7 @@ import { loadEmployeeDetail, saveEmployeePrivate, saveEmployeeHr } from '../../l
 import { meetsLevel, PERMISSION_KEYS } from '../../config/roles'
 import Icon from '../../components/ui/Icon'
 import { useToast } from '../../components/ui/Toast'
+import { usePermission } from '../../hooks/usePermission'
 
 function friendlyError(err) {
   const msg = err?.message || ''
@@ -490,6 +491,8 @@ function EmpEditModal({ emp, onClose, onSaved }) {
 
 export default function EmployeeProfile({ emp: listEmp, allEmployees, activeTab, onTabChange, onNavigate, onClose, canViewSensitive, canEdit, onRefresh, profile }) {
   const [editing, setEditing] = useState(false)
+  const canDocs = usePermission('hr.documents')
+  const tabs = TABS.filter(t => t.id !== 'documents' || canDocs)
   // The directory row has no private/HR data; load the full record (RLS-filtered) for this employee.
   const [loaded, setLoaded] = useState(null) // { id, detail, error }
   useEffect(() => {
@@ -609,7 +612,7 @@ export default function EmployeeProfile({ emp: listEmp, allEmployees, activeTab,
 
         {/* Tab Bar */}
         <div style={{display:'flex',overflowX:'auto',borderBottom:'1px solid var(--border)',flexShrink:0,scrollbarWidth:'none',WebkitOverflowScrolling:'touch'}}>
-          {TABS.map(tab => (
+          {tabs.map(tab => (
             <button key={tab.id} onClick={()=>onTabChange(tab.id)}
               style={{flex:'1',minWidth:'70px',display:'flex',alignItems:'center',justifyContent:'center',gap:'5px',padding:'0 10px',height:'44px',background:'transparent',border:'none',borderBottom:`2px solid ${activeTab===tab.id?'var(--accent)':'transparent'}`,color:activeTab===tab.id?'var(--accent)':'var(--text-muted)',fontSize:'11px',fontFamily:'var(--font-condensed)',letterSpacing:'0.3px',cursor:'pointer',whiteSpace:'nowrap',transition:'all 150ms ease',fontWeight:activeTab===tab.id?700:400,textAlign:'center'}}>
               <Icon name={tab.icon} size={12}/>
@@ -626,7 +629,7 @@ export default function EmployeeProfile({ emp: listEmp, allEmployees, activeTab,
           {activeTab === 'overview' && detail && <OverviewTab emp={detail} canViewSensitive={canViewSensitive} canEdit={canEdit} onRefresh={onRefresh} onEdit={()=>setEditing(true)} viewerProfile={profile}/>}
           {activeTab === 'credentials' && <CredentialsTab emp={emp} canEdit={canEdit}/>}
           {activeTab === 'training'    && <TrainingTab emp={emp} canEdit={canEdit}/>}
-          {activeTab === 'documents'   && <DocumentsTab emp={emp} canEdit={canEdit}/>}
+          {activeTab === 'documents' && canDocs && <DocumentsTab emp={emp} canEdit={canEdit}/>}
           {activeTab === 'pto'         && <PTOTab emp={emp} canEdit={canEdit}/>}
           {activeTab === 'uniforms'    && <UniformsTab emp={emp} canEdit={canEdit}/>}
           {activeTab === 'reviews'     && <ReviewsTab emp={emp}/>}

@@ -8,6 +8,7 @@ import Icon from '../../components/ui/Icon'
 import { useToast } from '../../components/ui/Toast'
 import ClientBilling from './ClientBilling'
 import ArchiveClientDialog from './ArchiveClientDialog'
+import { usePermission } from '../../hooks/usePermission'
 import TaxExemptionFields, { TaxExemptionSummary, useCompanyJurisdictions, loadExemptions, validateExemptions, saveExemptions } from './TaxExemptionFields'
 import { dbErrorMessage } from '../../lib/dbErrors'
 import ContractDrawer, { STATUS as SERVICE_STATUS, renewalFlag } from '../contracts/ContractDrawer'
@@ -49,6 +50,7 @@ export default function ClientManagement() {
   // View As aware. Same roles as the Clients nav item; the route itself has no role guard.
   const canView   = ['chief','super_admin'].includes(effectiveRole)
   const canDelete = atLeast(effectiveRole, 'chief')
+  const canEdit   = usePermission('clients.edit')
   const canBill   = ['chief','super_admin'].includes(effectiveRole)
   useEffect(() => {
     if (profileConfirmed && !canView) navigate('/dashboard', { replace: true })
@@ -134,7 +136,7 @@ export default function ClientManagement() {
       <p style={s.sub}>Manage client accounts, contracts, and onboarding.</p>
       <div style={{display:'flex',gap:'10px',marginBottom:'16px',flexWrap:'wrap'}}>
         <input style={s.inp} placeholder="Search clients..." value={search} onChange={e=>setSearch(e.target.value)} onFocus={e=>e.target.style.borderColor='var(--border-focus)'} onBlur={e=>e.target.style.borderColor='var(--border)'}/>
-        <button style={s.btn} onClick={()=>{setEditClient(null);setShowModal(true)}}><Icon name="plus" size={15}/>ADD CLIENT</button>
+        {canEdit && <button style={s.btn} onClick={()=>{setEditClient(null);setShowModal(true)}}><Icon name="plus" size={15}/>ADD CLIENT</button>}
       </div>
       <div style={{...s.card, overflowX:isMobile?'auto':'visible'}}>
         <table style={{width:'100%',borderCollapse:'collapse',minWidth:isMobile?'600px':'auto'}}>
@@ -153,8 +155,8 @@ export default function ClientManagement() {
                   <td style={s.td}><span style={{...s.pill,background:st.bg,color:st.color}}>{st.label}</span></td>
                   <td style={s.td} onClick={e=>e.stopPropagation()}>
                     <div style={{display:'flex',gap:'6px'}}>
-                      <button style={{...s.ghost,height:'32px',padding:'0 10px',fontSize:'11px'}} onClick={e=>{e.stopPropagation();setEditClient(c);setShowModal(true)}}><Icon name="edit-2" size={12}/>EDIT</button>
-                      {canDelete && (
+                      {canEdit && <button style={{...s.ghost,height:'32px',padding:'0 10px',fontSize:'11px'}} onClick={e=>{e.stopPropagation();setEditClient(c);setShowModal(true)}}><Icon name="edit-2" size={12}/>EDIT</button>}
+                      {canDelete && canEdit && (
                         <button
                           style={{display:'inline-flex',alignItems:'center',gap:'6px',height:'32px',padding:'0 10px',fontSize:'11px',background:'transparent',color:'var(--color-danger)',border:'1px solid rgba(224,85,85,0.3)',borderRadius:'var(--radius-sm)',cursor:'pointer',opacity:deleting===c.id?0.5:1,fontFamily:'var(--font-condensed)',letterSpacing:'0.5px'}}
                           onClick={e=>{e.stopPropagation();handleDelete(c)}}
@@ -191,9 +193,9 @@ export default function ClientManagement() {
             </div>
             <div style={s.panelBody}>
               {panelTab==='overview' && <ClientOverview client={selected} sites={clientSites(selected.id)} companyId={profile.company_id} />}
-              {panelTab==='contacts' && <ClientContactsTab client={selected} companyId={profile.company_id} />}
+              {panelTab==='contacts' && <ClientContactsTab client={selected} companyId={profile.company_id} canEdit={canEdit} />}
               {panelTab==='onboarding' && <ClientOnboarding client={selected} companyId={profile.company_id} />}
-              {panelTab==='contracts' && <ClientContracts client={selected} companyId={profile.company_id} role={effectiveRole} />}
+              {panelTab==='contracts' && <ClientContracts client={selected} companyId={profile.company_id} role={effectiveRole} canEdit={canEdit} />}
               {panelTab==='billing' && <ClientBilling client={selected} />}
             </div>
           </div>
@@ -358,7 +360,7 @@ function ServiceContractsSection({ client, companyId, role }) {
   )
 }
 
-function ClientContracts({ client, companyId, role }) {
+function ClientContracts({ client, companyId, role, canEdit }) {
   const toast = useToast()
   const [contracts,     setContracts]     = useState([])
   const [loading,       setLoading]       = useState(true)
@@ -417,7 +419,7 @@ function ClientContracts({ client, companyId, role }) {
       <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:'10px'}}>
         <div style={{fontSize:'10px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1.5px',fontFamily:'var(--font-condensed)'}}>Uploaded Documents ({contracts.length})</div>
       </div>
-      {!showNew ? (
+      {!canEdit ? null : !showNew ? (
         <button style={{...s.btn,marginBottom:'14px',height:'36px',fontSize:'12px',padding:'0 14px'}} onClick={()=>setShowNew(true)}><Icon name="upload" size={13}/>UPLOAD DOCUMENT</button>
       ) : (
         <div style={{background:'var(--bg-surface)',border:'1px solid var(--border)',borderRadius:'var(--radius-md)',padding:'14px',marginBottom:'14px'}}>
@@ -696,7 +698,7 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
 
 }
 
-function ClientContactsTab({ client, companyId }) {
+function ClientContactsTab({ client, companyId, canEdit }) {
   const toast = useToast()
   const [contacts, setContacts] = useState([])
   const [loading,  setLoading]  = useState(true)
@@ -789,9 +791,9 @@ function ClientContactsTab({ client, companyId }) {
     <div style={{padding:'16px 20px'}}>
       <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:'14px'}}>
         <div style={{fontSize:'10px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1.5px',fontFamily:'var(--font-condensed)'}}>Contacts ({contacts.length})</div>
-        <button style={{...s.btn,height:'30px',fontSize:'11px',padding:'0 12px'}} onClick={()=>setShowAdd(o=>!o)}>
+        {canEdit && <button style={{...s.btn,height:'30px',fontSize:'11px',padding:'0 12px'}} onClick={()=>setShowAdd(o=>!o)}>
           <Icon name="plus" size={12}/>{showAdd ? 'CANCEL' : 'ADD CONTACT'}
-        </button>
+        </button>}
       </div>
 
       {showAdd && (
@@ -821,7 +823,7 @@ function ClientContactsTab({ client, companyId }) {
             </div>
             <div style={{display:'flex',gap:'6px',marginTop:'6px'}}>
               {[['is_site_contact','SITE'],['is_billing_contact','BILLING']].map(([field,label]) => (
-                <button key={field} onClick={()=>toggleRole(c, field)} title={`${c[field]?'Remove as':'Set as'} ${label.toLowerCase()} contact (Schedule A)`}
+                <button key={field} onClick={()=>canEdit && toggleRole(c, field)} disabled={!canEdit} title={`${c[field]?'Remove as':'Set as'} ${label.toLowerCase()} contact (Schedule A)`}
                   style={{fontSize:'10px',fontWeight:700,padding:'2px 8px',borderRadius:'8px',cursor:'pointer',fontFamily:'var(--font-condensed)',letterSpacing:'0.5px',
                     border:`1px solid ${c[field]?'var(--accent-border)':'var(--border)'}`,background:c[field]?'var(--accent-bg)':'transparent',color:c[field]?'var(--accent)':'var(--text-muted)'}}>
                   {c[field] ? '✓ ' : ''}{label}
@@ -832,12 +834,12 @@ function ClientContactsTab({ client, companyId }) {
             {c.phone && <div style={{fontSize:'12px',color:'var(--text-muted)',marginTop:'1px'}}>{c.phone}</div>}
           </div>
           <div style={{display:'flex',gap:'6px',flexShrink:0}}>
-            {c.email && (
+            {canEdit && c.email && (
               <button onClick={()=>sendInvite(c)} disabled={sending===c.id} title="Send invite" style={{background:'transparent',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',color:'var(--text-muted)',cursor:'pointer',padding:'5px 8px',display:'flex',alignItems:'center',gap:'4px',fontSize:'11px',fontFamily:'var(--font-condensed)',opacity:sending===c.id?0.5:1}}>
                 <Icon name="send" size={12}/>{sending===c.id?'...':'INVITE'}
               </button>
             )}
-            {!c.is_main_contact && (
+            {canEdit && !c.is_main_contact && (
               <button onClick={()=>removeContact(c.id)} title="Remove contact" style={{background:'transparent',border:'none',color:'var(--text-muted)',cursor:'pointer',padding:'6px',display:'flex',alignItems:'center'}}>
                 <Icon name="trash-2" size={13}/>
               </button>

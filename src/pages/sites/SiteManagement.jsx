@@ -6,6 +6,7 @@ import { useAuth } from '../../context/AuthContext'
 import { withLoadTimeout } from '../../lib/withLoadTimeout'
 import { supabase } from '../../lib/supabase'
 import { atLeast } from '../../config/roles'
+import { usePermission } from '../../hooks/usePermission'
 import Icon from '../../components/ui/Icon'
 import { useToast } from '../../components/ui/Toast'
 import { canAddSite, NPS_COMPANY_ID } from '../../lib/plans'
@@ -762,7 +763,9 @@ function cpQrUrl(checkpointId) {
   return `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${data}&color=0d0f14&bgcolor=ffffff`
 }
 
-function SiteCheckpoints({ siteId, companyId, siteName, canEdit }) {
+function SiteCheckpoints({ siteId, companyId, siteName, canEdit: canEditSite }) {
+  const canManageCheckpoints = usePermission('patrol.manage_checkpoints')
+  const canEdit = canEditSite && canManageCheckpoints
   const [checkpoints, setCheckpoints] = useState([])
   const [loading, setLoading]     = useState(true)
   const [adding, setAdding]       = useState(false)
