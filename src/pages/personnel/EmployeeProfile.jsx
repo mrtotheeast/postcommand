@@ -11,6 +11,7 @@ import { meetsLevel, PERMISSION_KEYS } from '../../config/roles'
 import Icon from '../../components/ui/Icon'
 import { useToast } from '../../components/ui/Toast'
 import { usePermission } from '../../hooks/usePermission'
+import { DOCUMENT_TYPES, MEDICAL_TYPE_HINT, documentTypeLabel } from '../../config/documentTypes'
 
 function friendlyError(err) {
   const msg = err?.message || ''
@@ -761,14 +762,12 @@ function TrainingTab({ emp, canEdit }) {
 
 // ── Documents Tab ─────────────────────────────────────────────────────────────
 
-const DOC_TYPES_LIST = ['I-9','Handbook Acknowledgment','Write-Up','Doctor Note','Contract','Guard License','Background Check','Other']
-
 function DocumentsTab({ emp, canEdit }) {
   const toast = useToast()
   const [docs, setDocs]       = useState([])
   const [loading, setLoading] = useState(true)
   const [showAdd, setShowAdd] = useState(false)
-  const [form, setForm]       = useState({ doc_type:'I-9', file_name:'' })
+  const [form, setForm]       = useState({ doc_type:'i9', file_name:'' })
   const [uploading, setUploading] = useState(false)
   const [error, setError]     = useState(null)
   const fileRef               = useRef(null)
@@ -793,7 +792,7 @@ function DocumentsTab({ emp, canEdit }) {
     const { data:{ publicUrl } } = supabase.storage.from('employee-documents').getPublicUrl(upData.path)
     const { error: insErr } = await supabase.from('employee_document').insert({ company_id:emp.company_id, employee_id:emp.id, doc_type:form.doc_type, file_name:fname, file_url:publicUrl, uploaded_at:new Date().toISOString() })
     if (insErr) setError(friendlyError(insErr))
-    else { setShowAdd(false); setForm({ doc_type:'I-9', file_name:'' }); toast('Document uploaded') }
+    else { setShowAdd(false); setForm({ doc_type:'i9', file_name:'' }); toast('Document uploaded') }
     setUploading(false); load()
   }
 
@@ -818,8 +817,9 @@ function DocumentsTab({ emp, canEdit }) {
             <div>
               <div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'4px'}}>Document Type</div>
               <select style={{background:'var(--bg-input)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'8px 10px',fontSize:'13px',color:'var(--text-primary)',outline:'none',width:'100%',cursor:'pointer'}} value={form.doc_type} onChange={e=>setForm(p=>({...p,doc_type:e.target.value}))}>
-                {DOC_TYPES_LIST.map(t=><option key={t}>{t}</option>)}
+                {DOCUMENT_TYPES.map(t=><option key={t.value} value={t.value}>{t.label}</option>)}
               </select>
+              <div style={{fontSize:'11px',color:'var(--text-muted)',marginTop:'4px',lineHeight:1.4}}>{MEDICAL_TYPE_HINT}</div>
             </div>
             <div>
               <div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'4px'}}>File Label (optional)</div>
@@ -840,8 +840,8 @@ function DocumentsTab({ emp, canEdit }) {
             <div key={doc.id} style={{background:'var(--bg-card)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',padding:'12px 16px',display:'flex',alignItems:'center',gap:'12px'}}>
               <Icon name="file-text" size={18} color="var(--text-muted)"/>
               <div style={{flex:1}}>
-                <div style={{fontSize:'13px',fontWeight:600,color:'var(--text-primary)'}}>{doc.file_name||doc.doc_type}</div>
-                <div style={{fontSize:'11px',color:'var(--text-muted)'}}>{doc.doc_type} · {doc.uploaded_at?new Date(doc.uploaded_at).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):''}</div>
+                <div style={{fontSize:'13px',fontWeight:600,color:'var(--text-primary)'}}>{doc.file_name||documentTypeLabel(doc.doc_type)}</div>
+                <div style={{fontSize:'11px',color:'var(--text-muted)'}}>{documentTypeLabel(doc.doc_type)} ·{doc.uploaded_at?new Date(doc.uploaded_at).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):''}</div>
               </div>
               <div style={{display:'flex',gap:'6px'}}>
                 {doc.file_url && <a href={doc.file_url} target="_blank" rel="noreferrer" style={{display:'inline-flex',alignItems:'center',gap:'5px',background:'var(--accent-bg)',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-sm)',color:'var(--accent)',fontFamily:'var(--font-condensed)',fontSize:'11px',fontWeight:700,cursor:'pointer',padding:'0 10px',height:'30px',textDecoration:'none'}}><Icon name="eye" size={11}/>VIEW</a>}

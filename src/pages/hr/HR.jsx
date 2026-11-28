@@ -7,18 +7,9 @@ import Icon from '../../components/ui/Icon'
 import SignaturePad from '../../components/ui/SignaturePad'
 import { useToast } from '../../components/ui/Toast'
 import { usePermissions } from '../../hooks/usePermission'
+import { DOCUMENT_TYPES, MEDICAL_TYPE_HINT } from '../../config/documentTypes'
 
-const DOC_TYPES = [
-  { value: 'guard_license',    label: 'Guard License / SORA' },
-  { value: 'background_check', label: 'Background Check' },
-  { value: 'cpr_cert',         label: 'CPR Certification' },
-  { value: 'first_aid',        label: 'First Aid Certification' },
-  { value: 'firearms_cert',    label: 'Firearms Certification' },
-  { value: 'id_badge',         label: 'ID / Badge' },
-  { value: 'i9',               label: 'I-9 Employment Eligibility' },
-  { value: 'w4',               label: 'W-4 Tax Form' },
-  { value: 'other',            label: 'Other' },
-]
+const DOC_TYPES = DOCUMENT_TYPES
 const REQUIRED_DOCS = ['guard_license', 'background_check', 'i9', 'w4']
 
 const s = {
@@ -449,6 +440,7 @@ function EmployeeDocModal({ employee, docs, companyId, onClose, onRefresh }) {
                 <select style={{ ...s.input, cursor: 'pointer' }} value={form.doc_type} onChange={e => setF('doc_type', e.target.value)}>
                   {DOC_TYPES.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
                 </select>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px', lineHeight: 1.4 }}>{MEDICAL_TYPE_HINT}</div>
               </div>
               <div>
                 <div style={s.label}>Document Name</div>
