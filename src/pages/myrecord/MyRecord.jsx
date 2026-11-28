@@ -7,6 +7,7 @@ import { documentTypeLabel } from '../../config/documentTypes'
 import { ROLE_LABELS } from '../../config/roles'
 import { dbErrorMessage } from '../../lib/dbErrors'
 import Icon from '../../components/ui/Icon'
+import { useToast } from '../../components/ui/Toast'
 
 // Read-only view of the signed-in employee's own record: profile, trainings,
 // write-ups (with acknowledgment) and documents. Available to every employee and
@@ -50,7 +51,7 @@ export default function MyRecord() {
       const [emp, wu, docs] = await Promise.all([
         loadEmployeeDetail(me.id),
         supabase.from('employee_writeup')
-          .select('id,type,severity,description,incident_date,created_at')
+          .select('id,type,severity,description,incident_date,created_at,employee_acknowledged,employee_acknowledged_at,employee_response')
           .eq('employee_id', me.id).order('created_at', { ascending:false }),
         supabase.from('employee_document').select('id,doc_type,doc_name,file_name,file_url,expiry_date,created_at,uploaded_at')
           .eq('employee_id', me.id).order('created_at', { ascending:false }),
@@ -108,7 +109,7 @@ export default function MyRecord() {
             <div style={s.title}>Write-ups ({writeups.length})</div>
             {writeups.length === 0
               ? <div style={s.muted}>You have no write-ups on file.</div>
-              : writeups.map(w => <WriteupItem key={w.id} writeup={w} />)}
+              : writeups.map(w => <WriteupItem key={w.id} writeup={w} onAcknowledged={load} />)}
           </div>
 
           <div style={s.card}>
@@ -136,7 +137,20 @@ export default function MyRecord() {
   )
 }
 
-function WriteupItem({ writeup: w }) {
+function WriteupItem({ writeup: w, onAcknowledged }) {
+  const toast = useToast()
+  const [response, setResponse] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  async function acknowledge() {
+    setSaving(true)
+    const { error } = await supabase.rpc('acknowledge_writeup', { p_id: w.id, p_response: response.trim() || null })
+    setSaving(false)
+    if (error) { toast(dbErrorMessage(error, { fallback:'Could not record your acknowledgment.' }), 'error'); return }
+    toast('Acknowledgment recorded')
+    onAcknowledged()
+  }
+
   return (
     <div style={{ padding:'12px 0', borderBottom:'1px solid var(--border)' }}>
       <div style={{ display:'flex', justifyContent:'space-between', gap:'12px', flexWrap:'wrap' }}>
@@ -146,6 +160,23 @@ function WriteupItem({ writeup: w }) {
         <div style={{ fontSize:'11px', color:'var(--text-muted)' }}>{fmtDate(w.incident_date || w.created_at)}</div>
       </div>
       {w.description && <div style={{ fontSize:'13px', color:'var(--text-secondary)', lineHeight:1.6, marginTop:'6px', whiteSpace:'pre-wrap' }}>{w.description}</div>}
+
+      {w.employee_acknowledged ? (
+        <div style={{ marginTop:'10px', fontSize:'12px', color:'var(--color-success)' }}>
+          Acknowledged {fmtDate(w.employee_acknowledged_at) || ''}
+          {w.employee_response && <div style={{ color:'var(--text-secondary)', marginTop:'4px' }}>Your response: {w.employee_response}</div>}
+        </div>
+      ) : (
+        <div style={{ marginTop:'10px' }}>
+          <div style={{ fontSize:'12px', color:'var(--text-muted)', marginBottom:'6px', lineHeight:1.5 }}>
+            Acknowledging confirms you have received and read this write-up. It does not mean you agree with it. You may add a response.
+          </div>
+          <textarea style={s.input} rows={2} value={response} onChange={e => setResponse(e.target.value)} placeholder="Your response (optional)" />
+          <button style={{ ...s.btn, marginTop:'8px', opacity: saving ? 0.6 : 1 }} onClick={acknowledge} disabled={saving}>
+            <Icon name="check" size={13}/>{saving ? 'SAVING...' : 'I ACKNOWLEDGE'}
+          </button>
+        </div>
+      )}
     </div>
   )
 }
