@@ -2,12 +2,21 @@ import { useState, useEffect, useMemo } from 'react'
 import { useAuth } from '../../context/AuthContext'
 import { supabase } from '../../lib/supabase'
 import { withLoadTimeout } from '../../lib/withLoadTimeout'
-import { ROLE_LABELS, atLeast } from '../../config/roles'
+import { ROLE_LABELS, atLeast, outranks } from '../../config/roles'
+import { dbErrorMessage } from '../../lib/dbErrors'
 import Icon from '../../components/ui/Icon'
 import { emailSchedulePublished } from '../../lib/email'
 import { useToast } from '../../components/ui/Toast'
 
 const DAYS_SHORT = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
+
+// The database allows shift writes only for an assignee the writer outranks. An
+// RLS-blocked insert errors (42501); a blocked update/delete changes 0 rows.
+const SHIFT_RANK_MESSAGE = 'You can only create or change shifts for people you outrank.'
+const RANK_REJECTION = { code: '42501', message: SHIFT_RANK_MESSAGE }
+function shiftWriteError(err, fallback) {
+  return dbErrorMessage(err, { '42501': SHIFT_RANK_MESSAGE, fallback })
+}
 const STATUS_STYLES = {
   draft:     { bg:'rgba(130,130,130,0.15)', color:'#8899aa', label:'Draft' },
   published: { bg:'rgba(91,159,224,0.15)',  color:'#5b9fe0', label:'Published' },
@@ -143,6 +152,9 @@ export default function Scheduling() {
   const canApprove = atLeast(profile?.role, 'lieutenant')
   const canPublish = atLeast(profile?.role, 'lieutenant')
   const isOfficer  = ['officer','corporal'].includes(profile?.role)
+  // Only people this user outranks can be scheduled by them (enforced by the database on the real role).
+  const assignable  = useMemo(() => employees.filter(e => outranks(profile?.role, e.role)), [employees, profile?.role])
+  const canAssignId = id => assignable.some(e => e.id === id)
 
   useEffect(() => {
     const h = () => setIsMobile(window.innerWidth < 640)
@@ -337,6 +349,7 @@ export default function Scheduling() {
                 sites={sites}
                 today={today}
                 canCreate={canCreate}
+                canAssignId={canAssignId}
                 onSelectShift={setSelected}
                 onCellClick={(emp, date) => setShowCreate({ prefillEmp: emp.id, prefillDate: date })}
                 siteName={siteName}
@@ -355,14 +368,15 @@ export default function Scheduling() {
           companyId={profile.company_id}
           empName={empName}
           siteName={siteName}
-          canApprove={canApprove}
-          canPublish={canPublish}
-          canCreate={canCreate}
+          canApprove={canApprove && canAssignId(selected.employee_id)}
+          canPublish={canPublish && canAssignId(selected.employee_id)}
+          canCreate={canCreate && canAssignId(selected.employee_id)}
           onClose={() => setSelected(null)}
           onStatusChange={async (id, status) => {
             try {
-              const { error } = await supabase.from('shift').update({status,...(status==='published'?{published_at:new Date().toISOString()}:{})}).eq('id',id).eq('company_id',profile.company_id)
+              const { data: updated, error } = await supabase.from('shift').update({status,...(status==='published'?{published_at:new Date().toISOString()}:{})}).eq('id',id).eq('company_id',profile.company_id).select('id')
               if (error) throw error
+              if (!updated?.length) throw RANK_REJECTION
               if (status === 'published') {
                 toast('Schedule published')
                 const shift = shifts.find(s => s.id === id)
@@ -378,7 +392,7 @@ export default function Scheduling() {
               }
               setSelected(null); loadAll()
             } catch(e) {
-              toast(e?.message || 'Failed to update shift', 'error')
+              toast(shiftWriteError(e, 'Failed to update shift'), 'error')
             }
           }}
           onDeleted={() => { setSelected(null); loadAll() }}
@@ -386,7 +400,7 @@ export default function Scheduling() {
       )}
       {showCreate && (
         <CreateShiftModal
-          employees={employees}
+          employees={assignable}
           sites={sites}
           companyId={profile.company_id}
           createdBy={creatorEmpId}
@@ -401,7 +415,7 @@ export default function Scheduling() {
       )}
       {showAutoAssign && (
         <AutoAssignModal
-          employees={employees}
+          employees={assignable}
           sites={sites}
           shifts={shifts}
           companyId={profile.company_id}
@@ -513,7 +527,7 @@ function FilterSidebar({ positions, sites, activeSiteIds, selPositions, selSites
 
 const EMP_COL = 224
 
-function StaffingGrid({ dates, employees, allEmployees, shifts, sites, today, canCreate, onSelectShift, onCellClick, siteName, viewWeeks, onCopyShift }) {
+function StaffingGrid({ dates, employees, allEmployees, shifts, sites, today, canCreate, canAssignId, onSelectShift, onCellClick, siteName, viewWeeks, onCopyShift }) {
   const dayColMin = viewWeeks === 1 ? 140 : viewWeeks === 2 ? 110 : 84
 
   function getEmpDayShifts(empId, date) {
@@ -626,7 +640,7 @@ function StaffingGrid({ dates, employees, allEmployees, shifts, sites, today, ca
                 {dates.map((d, di) => {
                   const dayShifts = getEmpDayShifts(emp.id, d)
                   const isToday = isSameDay(d, today)
-                  const canClick = canCreate && dayShifts.length === 0
+                  const canClick = canCreate && dayShifts.length === 0 && canAssignId(emp.id)
                   return (
                     <td key={di}
                       style={{borderLeft:'1px solid var(--border)', borderBottom:'1px solid var(--border)', padding:'4px', verticalAlign:'top', background: isToday ? 'rgba(201,162,39,0.025)' : 'var(--bg-card)', minWidth:`${dayColMin}px`, cursor: canClick ? 'pointer' : 'default', transition:'background 80ms'}}
@@ -638,7 +652,7 @@ function StaffingGrid({ dates, employees, allEmployees, shifts, sites, today, ca
                         <div style={{minHeight:'48px', display:'flex', alignItems:'center', justifyContent:'center', color:'var(--accent)', fontSize:'20px', opacity:0.15, pointerEvents:'none'}}>+</div>
                       )}
                       {dayShifts.map(s => (
-                        <ShiftBlock key={s.id} shift={s} siteName={siteName} onClick={e => { e.stopPropagation(); onSelectShift(s) }} onCopy={canCreate?onCopyShift:null}/>
+                        <ShiftBlock key={s.id} shift={s} siteName={siteName} onClick={e => { e.stopPropagation(); onSelectShift(s) }} onCopy={canCreate && canAssignId(s.employee_id) ? onCopyShift : null}/>
                       ))}
                     </td>
                   )
@@ -721,12 +735,13 @@ function ShiftDetail({shift,companyId,empName,siteName,canApprove,canPublish,can
     e.stopPropagation()
     setDeleting(true)
     try {
-      const { error } = await supabase.from('shift').delete().eq('id', shift.id).eq('company_id', companyId)
+      const { data: deleted, error } = await supabase.from('shift').delete().eq('id', shift.id).eq('company_id', companyId).select('id')
       if (error) throw error
+      if (!deleted?.length) throw RANK_REJECTION
       toast('Shift deleted')
       onDeleted?.()
     } catch(err) {
-      toast(err?.message || 'Failed to delete shift','error')
+      toast(shiftWriteError(err, 'Failed to delete shift'),'error')
     } finally {
       setDeleting(false)
     }
@@ -825,7 +840,7 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
       setAddAnotherMode(true)
       onRefresh?.()
     }catch(err){
-      setError(err?.message||'Failed to save shift.')
+      setError(shiftWriteError(err, 'Failed to save shift.'))
     } finally {
       setSaving(false)
     }
@@ -979,7 +994,7 @@ function CopyShiftModal({ shift, shifts, companyId, createdBy, otSettings, empNa
       toast(`${rows.length} shift${rows.length!==1?'s':''} copied`)
       onSaved()
     } catch (err) {
-      toast('Failed to copy shifts', 'error')
+      toast(shiftWriteError(err, 'Failed to copy shifts'), 'error')
     } finally {
       setSaving(false)
     }
@@ -1321,7 +1336,7 @@ function AutoAssignModal({ employees, sites, shifts, companyId, createdBy, onClo
       if (error) throw error
       onSaved()
     } catch(e) {
-      setError(e?.message || 'Failed to assign shifts')
+      setError(shiftWriteError(e, 'Failed to assign shifts'))
     } finally {
       setSaving(false)
     }

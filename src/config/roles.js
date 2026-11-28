@@ -62,6 +62,12 @@ export function meetsLevel(role, minLevel) {
   return getRoleLevel(role) >= minLevel
 }
 
+// True when `myRole` strictly outranks `theirRole`. The database only allows shift
+// writes for an assignee the writer outranks; the UI uses this to filter pickers.
+export function outranks(myRole, theirRole) {
+  return (ROLE_LEVELS[myRole] ?? 0) > (ROLE_LEVELS[theirRole] ?? 0)
+}
+
 // Backward-compatible alias — all existing atLeast(role, 'role') calls keep working
 export function atLeast(role, minRole) {
   const min = typeof minRole === 'string' ? (ROLE_LEVELS[minRole] ?? 1) : minRole
