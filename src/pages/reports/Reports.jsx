@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react'
 import { useAuth } from '../../context/AuthContext'
+import { usePermission } from '../../hooks/usePermission'
 import { supabase } from '../../lib/supabase'
 import { withLoadTimeout } from '../../lib/withLoadTimeout'
 import Icon from '../../components/ui/Icon'
@@ -74,6 +75,7 @@ function MiniDonut({ pct, color, size = 60 }) {
 
 export default function Reports() {
   const { profile } = useAuth()
+  const canSeeInvoices = usePermission('invoices.view')   // Financial tab is built from invoices
   const isMobile = window.innerWidth < 640
   const [period, setPeriod]       = useState('30d')
   const [data, setData]           = useState(null)
@@ -232,7 +234,7 @@ export default function Reports() {
 
       <div style={s.toolbar}>
         <div style={{ display:'flex', gap:'2px', background:'var(--bg-card)', border:'1px solid var(--border-subtle)', borderRadius:'var(--radius-sm)', padding:'3px', flexWrap:'wrap' }}>
-          {[['ops','Operations'],['financial','Financial'],['performance','Performance'],['ai','AI Summary'],['automation','Automation'],['site','Site Reports'],['audit','Audit Report']].map(([v,l]) => (
+          {[['ops','Operations'],...(canSeeInvoices ? [['financial','Financial']] : []),['performance','Performance'],['ai','AI Summary'],['automation','Automation'],['site','Site Reports'],['audit','Audit Report']].map(([v,l]) => (
             <button key={v} onClick={() => setMainSection(v)} style={{ padding:'0 14px', height:'34px', border:'none', borderRadius:'4px', background:mainSection===v?'var(--accent-bg)':'transparent', color:mainSection===v?'var(--accent)':'var(--text-muted)', cursor:'pointer', fontSize:'11px', fontFamily:'var(--font-condensed)', fontWeight:mainSection===v?700:400, letterSpacing:'1px' }}>{l.toUpperCase()}</button>
           ))}
         </div>
@@ -251,7 +253,7 @@ export default function Reports() {
         ] : []} title={`Ops Report ${periodLabel}`} type="Operations" />
       </div>
 
-      {mainSection === 'financial'   && <FinancialTab companyId={profile?.company_id} period={period} />}
+      {mainSection === 'financial' && canSeeInvoices && <FinancialTab companyId={profile?.company_id} period={period} />}
       {mainSection === 'performance' && <PerformanceTab companyId={profile?.company_id} period={period} />}
       {mainSection === 'ai'          && <AIReportTab companyId={profile?.company_id} computed={computed} period={period} periodLabel={periodLabel} />}
       {mainSection === 'automation'  && <ReportAutomationTab companyId={profile?.company_id} />}

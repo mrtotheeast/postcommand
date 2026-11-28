@@ -36,6 +36,7 @@ import SuperAdmin from './pages/admin/SuperAdmin'
 import Help from './pages/help/Help'
 import AuditLog from './pages/audit/AuditLog'
 import Payroll from './pages/payroll/Payroll'
+import RequirePermission from './components/layout/RequirePermission'
 import PerformanceReviews from './pages/reviews/PerformanceReviews'
 import ClientManagement from './pages/clients/ClientManagement'
 import Contracts from './pages/contracts/Contracts'
@@ -168,9 +169,9 @@ export default function App() {
       <Route path="/sos"     element={<ProtectedRoute><SOS /></ProtectedRoute>} />
       <Route path="/sites"      element={<ProtectedRoute><SiteManagement /></ProtectedRoute>} />
       <Route path="/hr"         element={<ProtectedRoute><HR /></ProtectedRoute>} />
-      <Route path="/invoices"   element={<ProtectedRoute><InvoicesPage /></ProtectedRoute>} />
+      <Route path="/invoices"   element={<ProtectedRoute><RequirePermission permission="invoices.view"><InvoicesPage /></RequirePermission></ProtectedRoute>} />
       <Route path="/uniforms"   element={<ProtectedRoute><UniformsPage /></ProtectedRoute>} />
-      <Route path="/reports"    element={<ProtectedRoute><Reports /></ProtectedRoute>} />
+      <Route path="/reports"    element={<ProtectedRoute><RequirePermission permission="reports.view"><Reports /></RequirePermission></ProtectedRoute>} />
       <Route path="/messaging" element={<ProtectedRoute><Messaging /></ProtectedRoute>} />
       <Route path="/settings"   element={<ProtectedRoute><Settings /></ProtectedRoute>} />
       <Route path="/billing"    element={<ProtectedRoute><Billing /></ProtectedRoute>} />
@@ -183,7 +184,7 @@ export default function App() {
       <Route path="/contracts"  element={<ProtectedRoute><Contracts /></ProtectedRoute>} />
       <Route path="/help"       element={<ProtectedRoute><Help /></ProtectedRoute>} />
       <Route path="/audit"      element={<ProtectedRoute><AuditLog /></ProtectedRoute>} />
-      <Route path="/payroll"    element={<ProtectedRoute><Payroll /></ProtectedRoute>} />
+      <Route path="/payroll"    element={<ProtectedRoute><RequirePermission permission="payroll.view"><Payroll /></RequirePermission></ProtectedRoute>} />
       <Route path="/time-off"   element={<ProtectedRoute><TimeOff /></ProtectedRoute>} />
       <Route path="/availability" element={<ProtectedRoute><Availability /></ProtectedRoute>} />
       <Route path="*" element={<Navigate to="/dashboard" replace />} />

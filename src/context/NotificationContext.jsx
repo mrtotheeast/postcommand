@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useCallback, useEffect } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from './AuthContext'
+import { checkPermission } from '../hooks/usePermission'
 import { INCIDENT_STATUSES, TIMESHEET_STATUSES, INVOICE_STATUSES } from '../lib/constants'
 
 const NotificationContext = createContext(null)
@@ -51,6 +52,8 @@ export function NotificationProvider({ children }) {
     } catch(e) {}
 
     try {
+      // Only people who may see invoices get the badge; others would just count 0 rows.
+      if (!user?.id || !(await checkPermission(user.id, 'invoices.view'))) throw new Error('skip')
       const { count } = await supabase
         .from('invoice')
         .select('id', { count: 'exact', head: true })
