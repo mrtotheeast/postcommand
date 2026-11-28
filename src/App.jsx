@@ -1,4 +1,5 @@
-import { Routes, Route, Navigate, useNavigate } from 'react-router-dom'
+import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom'
+import { LIMITED_ACCESS_PATHS } from './config/roles'
 import { useEffect } from 'react'
 import { useAuth } from './context/AuthContext'
 import { supabase } from './lib/supabase'
@@ -34,6 +35,7 @@ import Inbox from './pages/inbox/Inbox'
 import Archived from './pages/archived/Archived'
 import SuperAdmin from './pages/admin/SuperAdmin'
 import Help from './pages/help/Help'
+import MyRecord from './pages/myrecord/MyRecord'
 import AuditLog from './pages/audit/AuditLog'
 import Payroll from './pages/payroll/Payroll'
 import RequirePermission from './components/layout/RequirePermission'
@@ -56,13 +58,18 @@ function ComingSoon({ name }) {
 const Spinner = () => <div style={{minHeight:'100vh',backgroundColor:'var(--bg-base)',display:'flex',alignItems:'center',justifyContent:'center'}}><style>{`@keyframes spinY{0%{transform:rotateY(0deg)}100%{transform:rotateY(360deg)}}`}</style><img src="/app-icon-transparent.png" alt="PostCommand" style={{width:'80px',height:'80px',objectFit:'contain',animation:'spinY 1.4s linear infinite',transformStyle:'preserve-3d'}}/></div>
 
 function ProtectedRoute({ children }) {
-  const { isAuthenticated, loading, role, needsPassword } = useAuth()
+  const { isAuthenticated, loading, role, needsPassword, accessState } = useAuth()
+  const location = useLocation()
   if (loading) return <Spinner />
   if (!isAuthenticated) return <Navigate to="/login" replace />
   // Redirect invited employees/clients to set a password before accessing any page.
   // Checks password_set === false strictly — null (legacy users) never redirects.
   if (needsPassword) return <Navigate to="/set-password" replace />
   if (role === 'client') return <Navigate to="/portal" replace />
+  // employee_access_state: wait for it, then keep limited (view-only) accounts on their pages.
+  if (role && accessState === null) return <Spinner />
+  if (accessState === 'none') return <Spinner />   // being signed out
+  if (accessState === 'limited' && !LIMITED_ACCESS_PATHS.some(p => location.pathname.startsWith(p))) return <Navigate to="/my-record" replace />
   return <AppLayout>{children}</AppLayout>
 }
 // Platform area (/admin): platform-owner company AND super_admin. Waits for the
@@ -183,6 +190,7 @@ export default function App() {
       <Route path="/clients"    element={<ProtectedRoute><ClientManagement /></ProtectedRoute>} />
       <Route path="/contracts"  element={<ProtectedRoute><Contracts /></ProtectedRoute>} />
       <Route path="/help"       element={<ProtectedRoute><Help /></ProtectedRoute>} />
+      <Route path="/my-record"  element={<ProtectedRoute><MyRecord /></ProtectedRoute>} />
       <Route path="/audit"      element={<ProtectedRoute><AuditLog /></ProtectedRoute>} />
       <Route path="/payroll"    element={<ProtectedRoute><RequirePermission permission="payroll.view"><Payroll /></RequirePermission></ProtectedRoute>} />
       <Route path="/time-off"   element={<ProtectedRoute><TimeOff /></ProtectedRoute>} />

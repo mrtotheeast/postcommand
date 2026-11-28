@@ -182,9 +182,14 @@ export const CONTRACT_ADMIN_ROLES = ['super_admin','chief']   // may permanently
 
 // ── Navigation ─────────────────────────────────────────────────────────────────
 
+// Limited accounts (employee_access_state = 'limited', e.g. suspended or archived)
+// may only open these pages; the database returns nothing else to them.
+export const LIMITED_ACCESS_PATHS = ['/my-record', '/training']
+
 export const NAV_ITEMS = [
   { section:'Operations', items:[
     { id:'dashboard', label:'Dashboard', path:'/dashboard', icon:'grid', roles:['super_admin','chief','lieutenant','sergeant','corporal','officer','hr','accounting','office_staff','client'] },
+    { id:'my-record', label:'My Record', path:'/my-record', icon:'user', roles:['super_admin','chief','lieutenant','sergeant','corporal','officer','hr','accounting','office_staff'] },
     { id:'training', label:'Training', path:'/training', icon:'book-open', badge:true, roles:['super_admin','chief','lieutenant','sergeant','corporal','officer','hr','office_staff'] },
     { id:'personnel', label:'Personnel', path:'/personnel', icon:'user', roles:['super_admin','chief','lieutenant','sergeant','hr','office_staff'] },
     { id:'scheduling', label:'Schedule', path:'/scheduling', icon:'calendar', roles:['super_admin','chief','lieutenant','sergeant','corporal','officer','office_staff'] },

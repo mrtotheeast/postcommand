@@ -545,10 +545,39 @@ export function AuthProvider({ children }) {
     setInviteClaim(null)
   }
 
+  // employee_access_state(): 'full', 'limited' (e.g. suspended or archived: view-only
+  // My Record and Training) or 'none' (signed out with a notice). Not checked for
+  // client logins. If the call fails the app stays usable; RLS still enforces access.
+  const [access, setAccess] = useState(null)   // { userId, state }
+  const accessUserId = user?.id || null
+  const accessRole = profile?.role || null
+  useEffect(() => {
+    if (!accessUserId || !accessRole || accessRole === 'client') return
+    let cancelled = false
+    const timeout = new Promise(resolve => setTimeout(() => resolve({ data: null, error: { message: 'timed out' } }), 4000))
+    Promise.race([supabase.rpc('employee_access_state'), timeout])
+      .then(({ data, error }) => {
+        if (cancelled) return
+        if (error) { console.warn('[Auth] employee_access_state failed:', error.message); setAccess({ userId: accessUserId, state: 'full' }); return }
+        if (data === 'none') {
+          sessionStorage.setItem('pc-login-notice', 'Your account does not have access to this app. Contact your supervisor if you think this is a mistake.')
+          setAccess({ userId: accessUserId, state: 'none' })
+          signOut()
+          return
+        }
+        setAccess({ userId: accessUserId, state: data === 'limited' ? 'limited' : 'full' })
+      })
+    return () => { cancelled = true }
+    // signOut is recreated every render; listing it would re-run the RPC on each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accessUserId, accessRole])
+  const accessState = accessRole === 'client' ? 'full' : (access?.userId === accessUserId ? access.state : null)
+
   return (
     <AuthContext.Provider value={{
       user, profile, loading, profileConfirmed,
       signIn, signOut,
+      accessState,
       role: profile?.role,
       effectiveRole,
       isPlatformAdmin,
