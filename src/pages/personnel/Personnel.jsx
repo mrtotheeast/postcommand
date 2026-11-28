@@ -1047,8 +1047,9 @@ function EmployeeStatusModal({ emp, onClose, onDone }) {
     try {
       if (opt.id === 'deleted') {
         // Direct delete; the database may refuse (e.g. records under the 7-year retention hold).
-        const { error: delErr } = await supabase.from('employee').delete().eq('id', emp.id).eq('company_id', emp.company_id)
+        const { data: deleted, error: delErr } = await supabase.from('employee').delete().eq('id', emp.id).eq('company_id', emp.company_id).select('id')
         if (delErr) throw delErr
+        if (!deleted?.length) throw { message: 'The employee was not deleted. Their records may be under the retention hold, or you may not have permission.' }   // blocked by RLS: no error, 0 rows
         toast('Employee permanently deleted', 'info')
       } else {
         // set_employee_status sets timestamps, writes the reason to employee_hr and logs the change.

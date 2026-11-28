@@ -112,9 +112,10 @@ function ArchivedEmployees({ companyId, search, acting, setActing }) {
     if (typed?.trim() !== 'DELETE') return
     setActing(emp.id)
     // The database may refuse, e.g. while records are under the 7-year retention hold.
-    const { error } = await supabase.from('employee').delete().eq('id', emp.id).eq('company_id', companyId)
+    const { data: deleted, error } = await supabase.from('employee').delete().eq('id', emp.id).eq('company_id', companyId).select('id')
     setActing(null)
     if (error) { toast(dbErrorMessage(error), 'error'); return }
+    if (!deleted?.length) { toast('The employee was not deleted. Their records may be under the retention hold, or you may not have permission.', 'error'); return }   // blocked by RLS: no error, 0 rows
     toast(`${emp.first_name} ${emp.last_name} permanently deleted`)
     load()
   }
