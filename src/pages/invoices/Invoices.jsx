@@ -830,7 +830,7 @@ function InvoiceDetailModal({ invoice, company, onClose, onEdit, onDelete, onSta
     setNudging(true); setNudgeMsg(null)
     try {
       await supabase.functions.invoke('send-email', {
-        body: { type:'invoice_reminder', to:invoice.client_email, data:{ invoiceNumber:invoice.invoice_number, total:fmtMoney(invoice.total), dueDate:fmtDate(invoice.due_date) } }
+        body: { type:'invoice_reminder', to:invoice.client_email, data:{ invoice_id:invoice.id, invoiceNumber:invoice.invoice_number, total:fmtMoney(invoice.total), dueDate:fmtDate(invoice.due_date) } }
       })
       await supabase.from('invoice').update({ sent_at: new Date().toISOString() }).eq('id', invoice.id).eq('company_id', invoice.company_id)
       setNudgeMsg({ ok:true, text:`Reminder sent to ${invoice.client_email}` })

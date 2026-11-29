@@ -193,7 +193,7 @@ export default function ClientManagement() {
               ))}
             </div>
             <div style={s.panelBody}>
-              {panelTab==='overview' && <ClientOverview client={selected} sites={clientSites(selected.id)} companyId={profile.company_id} />}
+              {panelTab==='overview' && <ClientOverview client={selected} sites={clientSites(selected.id)} />}
               {panelTab==='contacts' && <ClientContactsTab client={selected} companyId={profile.company_id} canEdit={canEdit} />}
               {panelTab==='onboarding' && <ClientOnboarding client={selected} companyId={profile.company_id} />}
               {panelTab==='contracts' && <ClientContracts client={selected} companyId={profile.company_id} role={effectiveRole} canEdit={canEdit} />}
@@ -210,7 +210,7 @@ export default function ClientManagement() {
   )
 }
 
-function ClientOverview({ client, sites, companyId }) {
+function ClientOverview({ client, sites }) {
   const toast = useToast()
   const [resending, setResending] = useState(false)
 
@@ -219,7 +219,7 @@ function ClientOverview({ client, sites, companyId }) {
     try {
       const firstName = client.contact_name?.split(' ')[0] || ''
       await supabase.functions.invoke('send-email', {
-        body: { type:'welcome', to:client.contact_email, firstName, company_id:companyId }
+        body: { type:'welcome', to:client.contact_email, data:{ firstName } }
       })
       toast('Invite sent to ' + client.contact_email)
     } catch(e) {
@@ -584,7 +584,7 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
       if (inviteEmail) {
         const firstName = form.contact_name.trim().split(' ')[0] || ''
         supabase.functions.invoke('send-email', {
-          body: { type: 'welcome', to: inviteEmail, firstName, company_id: companyId }
+          body: { type: 'welcome', to: inviteEmail, data: { firstName } }
         }).catch(() => {})
       }
       toast(inviteEmail ? `Client created — invite sent to ${inviteEmail}` : 'Client created')
@@ -736,7 +736,7 @@ function ClientContactsTab({ client, companyId, canEdit }) {
       if (form.email.trim()) {
         const firstName = form.full_name.trim().split(' ')[0] || ''
         supabase.functions.invoke('send-email', {
-          body: { type: 'welcome', to: form.email.trim(), firstName, company_id: companyId }
+          body: { type: 'welcome', to: form.email.trim(), data: { firstName } }
         }).catch(() => {})
         toast(`Contact added — invite sent to ${form.email.trim()}`)
       } else {
@@ -778,7 +778,7 @@ function ClientContactsTab({ client, companyId, canEdit }) {
     try {
       const firstName = contact.full_name?.split(' ')[0] || ''
       await supabase.functions.invoke('send-email', {
-        body: { type: 'welcome', to: contact.email, firstName, company_id: companyId }
+        body: { type: 'welcome', to: contact.email, data: { firstName } }
       })
       toast(`Invite sent to ${contact.email}`)
     } catch { toast('Failed to send invite', 'error') }
