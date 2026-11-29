@@ -6,6 +6,7 @@ import { withLoadTimeout } from '../../lib/withLoadTimeout'
 import Icon from '../../components/ui/Icon'
 import { exportReportPDF } from '../../lib/pdfExport'
 import { exportToSheets } from '../../lib/googleSheets'
+import { EmployeeCombobox, SiteCombobox } from '../../components/ui/Combobox'
 
 const PERIODS = [
   { id:'7d',  label:'Last 7 Days' },
@@ -904,10 +905,7 @@ function SiteReportsTab({ companyId }) {
       <div style={{ display:'flex', gap:'10px', marginBottom:'16px', flexWrap:'wrap', alignItems:'flex-end' }}>
         <div>
           <div style={{ fontSize:'10px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'5px' }}>Site</div>
-          <select style={s.sel} value={selectedSite} onChange={e=>setSelectedSite(e.target.value)}>
-            <option value="">Select a site...</option>
-            {sites.map(site=><option key={site.id} value={site.id}>{site.name}</option>)}
-          </select>
+          <SiteCombobox sites={sites} value={selectedSite} onChange={v=>setSelectedSite(v)} placeholder="Select a site..." aria-label="Site"/>
         </div>
         <div>
           <div style={{ fontSize:'10px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'5px' }}>Period</div>
@@ -1048,10 +1046,7 @@ Generate a compliance audit report as JSON:
           <div><div style={{ fontSize:'10px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'4px' }}>From</div><input type="date" style={selStyle} value={dateFrom} onChange={e=>setDateFrom(e.target.value)}/></div>
           <div><div style={{ fontSize:'10px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'4px' }}>To</div><input type="date" style={selStyle} value={dateTo} onChange={e=>setDateTo(e.target.value)}/></div>
           <div><div style={{ fontSize:'10px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'4px' }}>Employee</div>
-            <select style={selStyle} value={filterEmployee} onChange={e=>setFilterEmployee(e.target.value)}>
-              <option value="">All Employees</option>
-              {employees.map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-            </select>
+            <EmployeeCombobox employees={employees} value={filterEmployee} onChange={v=>setFilterEmployee(v)} placeholder="All employees" aria-label="Filter by employee" style={{minWidth:'200px'}}/>
           </div>
         </div>
         <div style={{ marginBottom:'14px' }}>

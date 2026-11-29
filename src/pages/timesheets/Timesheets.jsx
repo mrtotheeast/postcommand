@@ -10,6 +10,7 @@ import { exportTimesheetPDF } from '../../lib/pdfExport'
 import { emailTimesheetApproved, emailTimesheetRejected, emailPTOApproved, emailPTODenied } from '../../lib/email'
 import { exportToSheets } from '../../lib/googleSheets'
 import { useToast } from '../../components/ui/Toast'
+import { EmployeeCombobox, SiteCombobox } from '../../components/ui/Combobox'
 
 const STATUS_STYLES = {
   pending:  { bg:'rgba(232,148,58,0.15)',  color:'#e8943a', label:'Pending' },
@@ -231,14 +232,8 @@ export default function Timesheets() {
           <option value="all">All Status</option>
           {Object.entries(STATUS_STYLES).map(([k,v])=><option key={k} value={k}>{v.label}</option>)}
         </select>
-        {!isOfficer&&<select value={filterEmp} onChange={e=>setFilterEmp(e.target.value)} style={selStyle}>
-          <option value="all">All Employees</option>
-          {employees.map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-        </select>}
-        <select value={filterSite} onChange={e=>setFilterSite(e.target.value)} style={selStyle}>
-          <option value="all">All Sites</option>
-          {sites.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}
-        </select>
+        {!isOfficer&&<EmployeeCombobox employees={employees} value={filterEmp==='all'?'':filterEmp} onChange={v=>setFilterEmp(v||'all')} placeholder="All employees" aria-label="Filter by employee" style={{minWidth:'200px'}}/>}
+        <SiteCombobox sites={sites} value={filterSite==='all'?'':filterSite} onChange={v=>setFilterSite(v||'all')} placeholder="All sites" aria-label="Filter by site" style={{minWidth:'200px'}}/>
         <input type="date" value={dateFrom} onChange={e=>setDateFrom(e.target.value)} style={selStyle} title="From"/>
         <input type="date" value={dateTo} onChange={e=>setDateTo(e.target.value)} style={selStyle} title="To"/>
         {(filterStatus!=='all'||filterEmp!=='all'||filterSite!=='all'||dateFrom||dateTo)&&<button onClick={()=>{setFilterStatus('all');setFilterEmp('all');setFilterSite('all');setDateFrom('');setDateTo('')}} style={{height:'40px',background:'transparent',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',color:'var(--text-muted)',cursor:'pointer',padding:'0 12px',fontSize:'12px',fontFamily:'var(--font-condensed)'}}>CLEAR</button>}
@@ -869,17 +864,11 @@ function ManualEntryModal({ employees, sites, companyId, profile, empName, onClo
         <div style={{flex:1,overflowY:'auto',padding:'20px',display:'flex',flexDirection:'column',gap:'14px'}}>
           <div>
             <div style={lbl}>Employee *</div>
-            <select style={{...inp,cursor:'pointer'}} value={form.employee_id} onChange={e=>set('employee_id',e.target.value)} onFocus={inputF} onBlur={inputB}>
-              <option value="">Select employee...</option>
-              {employees.map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-            </select>
+            <EmployeeCombobox employees={employees} value={form.employee_id} onChange={v=>set('employee_id',v)} placeholder="Select employee..." aria-label="Employee"/>
           </div>
           <div>
             <div style={lbl}>Site *</div>
-            <select style={{...inp,cursor:'pointer'}} value={form.site_id} onChange={e=>set('site_id',e.target.value)} onFocus={inputF} onBlur={inputB}>
-              <option value="">Select site...</option>
-              {sites.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
+            <SiteCombobox sites={sites} value={form.site_id} onChange={v=>set('site_id',v)} placeholder="Select site..." aria-label="Site"/>
           </div>
           <div>
             <div style={lbl}>Date *</div>

@@ -7,6 +7,7 @@ import { dbErrorMessage } from '../../lib/dbErrors'
 import Icon from '../../components/ui/Icon'
 import { emailSchedulePublished } from '../../lib/email'
 import { useToast } from '../../components/ui/Toast'
+import { EmployeeCombobox, SiteCombobox } from '../../components/ui/Combobox'
 
 const DAYS_SHORT = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
 
@@ -900,8 +901,8 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
       <div style={{flex:1,overflowY:'auto',padding:'20px 24px',display:'flex',flexDirection:'column',gap:'14px'}}>
         {error&&<div style={{background:'var(--color-danger-bg)',border:'1px solid rgba(224,85,85,0.3)',borderRadius:'var(--radius-md)',padding:'10px 14px',fontSize:'13px',color:'var(--color-danger)'}}>{error}</div>}
         {conflict&&<div style={{background:'var(--color-warning-bg)',border:'1px solid rgba(232,148,58,0.3)',borderRadius:'var(--radius-md)',padding:'10px 14px',fontSize:'13px',color:'var(--color-warning)',display:'flex',alignItems:'flex-start',gap:'8px'}}><Icon name="alert-triangle" size={15} color="var(--color-warning)"/><div><strong>Scheduling conflict:</strong> This officer already has a shift at {conflict.siteName} from {conflict.startTime} – {conflict.endTime} on this date.</div></div>}
-        <div><label style={lbl}>Employee *</label><select value={form.employee_id} onChange={e=>set('employee_id',e.target.value)} style={inp}><option value="">Select employee...</option>{employees.map(e=><option key={e.id} value={e.id}>{e.last_name}, {e.first_name}{e.position_title?' — '+e.position_title:''}</option>)}</select></div>
-        <div><label style={lbl}>Site *</label><select value={form.site_id} onChange={e=>set('site_id',e.target.value)} style={inp}><option value="">Select site...</option>{sites.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+        <div><label style={lbl}>Employee *</label><EmployeeCombobox employees={employees} value={form.employee_id} onChange={v=>set('employee_id',v)} placeholder="Select employee..." aria-label="Employee"/></div>
+        <div><label style={lbl}>Site *</label><SiteCombobox sites={sites} value={form.site_id} onChange={v=>set('site_id',v)} placeholder="Select site..." aria-label="Site"/></div>
         <div><label style={lbl}>Date *</label><input type="date" value={form.date} onChange={e=>set('date',e.target.value)} style={inp}/></div>
         <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'12px'}}>
           <div><label style={lbl}>Start Time</label><div style={{display:'flex',gap:'6px'}}><select value={form.sh} onChange={e=>set('sh',e.target.value)} style={{...inp,flex:1}}>{hrs.map(h=><option key={h} value={h}>{h}</option>)}</select><select value={form.sm} onChange={e=>set('sm',e.target.value)} style={{...inp,flex:1}}>{mins.map(m=><option key={m} value={m}>{m}</option>)}</select></div></div>
@@ -1208,10 +1209,7 @@ function SwapRequestModal({ companyId, employee, shifts, employees, allShifts, o
           </select>
         </div>
         <div style={{marginBottom:'12px'}}><div style={lbl}>Swap With (optional)</div>
-          <select style={inpS} value={form.target_employee_id} onChange={e=>setForm(p=>({...p,target_employee_id:e.target.value,target_shift_id:''}))}>
-            <option value="">Any available officer</option>
-            {employees.filter(e=>e.id!==employee?.id).map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-          </select>
+          <EmployeeCombobox employees={employees.filter(e=>e.id!==employee?.id)} value={form.target_employee_id} onChange={v=>setForm(p=>({...p,target_employee_id:v,target_shift_id:''}))} placeholder="Any available officer" aria-label="Swap with"/>
         </div>
         {targetShifts.length>0&&<div style={{marginBottom:'12px'}}><div style={lbl}>Their Shift</div>
           <select style={inpS} value={form.target_shift_id} onChange={e=>setForm(p=>({...p,target_shift_id:e.target.value}))}>
@@ -1289,9 +1287,7 @@ function AvailabilityPanel({ companyId, profile, employees, canEdit }) {
     <div style={{flex:1,overflowY:'auto',padding:'20px'}}>
       {canEdit && (
         <div style={{marginBottom:'16px'}}>
-          <select style={{background:'var(--bg-input)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'10px 12px',fontSize:'13px',color:'var(--text-primary)',outline:'none',fontFamily:'var(--font-body)',cursor:'pointer'}} value={viewEmpId||''} onChange={e=>setViewEmpId(e.target.value)}>
-            {employees.map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-          </select>
+          <EmployeeCombobox employees={employees} value={viewEmpId||''} onChange={v=>{ if (v) setViewEmpId(v) }} clearable={false} placeholder="Select employee..." aria-label="Employee" style={{minWidth:'220px'}}/>
         </div>
       )}
       <div style={{overflowX:isMobile?'auto':'visible'}}>
@@ -1397,7 +1393,7 @@ function AutoAssignModal({ employees, sites, shifts, companyId, createdBy, onClo
         <div style={{flex:1,overflowY:'auto',padding:'20px 24px',display:'flex',flexDirection:'column',gap:'14px'}}>
           {error && <div style={{background:'var(--color-danger-bg)',border:'1px solid rgba(224,85,85,0.3)',borderRadius:'var(--radius-md)',padding:'10px 14px',fontSize:'13px',color:'var(--color-danger)'}}>{error}</div>}
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'12px'}}>
-            <div><label style={lbl}>Site *</label><select style={inp} value={form.site_id} onChange={e=>set('site_id',e.target.value)}><option value="">Select site...</option>{sites.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+            <div><label style={lbl}>Site *</label><SiteCombobox sites={sites} value={form.site_id} onChange={v=>set('site_id',v)} placeholder="Select site..." aria-label="Site"/></div>
             <div><label style={lbl}>Date *</label><input type="date" style={inp} value={form.date} onChange={e=>set('date',e.target.value)}/></div>
             <div><label style={lbl}>Start Time</label><div style={{display:'flex',gap:'6px'}}><select style={{...inp,flex:1}} value={form.sh} onChange={e=>set('sh',e.target.value)}>{hrs.map(h=><option key={h}>{h}</option>)}</select><select style={{...inp,flex:1}} value={form.sm} onChange={e=>set('sm',e.target.value)}>{mins.map(m=><option key={m}>{m}</option>)}</select></div></div>
             <div><label style={lbl}>End Time</label><div style={{display:'flex',gap:'6px'}}><select style={{...inp,flex:1}} value={form.eh} onChange={e=>set('eh',e.target.value)}>{hrs.map(h=><option key={h}>{h}</option>)}</select><select style={{...inp,flex:1}} value={form.em} onChange={e=>set('em',e.target.value)}>{mins.map(m=><option key={m}>{m}</option>)}</select></div></div>
@@ -1520,7 +1516,7 @@ function ShiftBidsPanel({ companyId, profile, employees, sites, canPost, otSetti
       {showNew && (
         <div style={{background:'var(--bg-card)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',padding:'16px',marginBottom:'16px'}}>
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px',marginBottom:'10px'}}>
-            <div><label style={lbl}>Site *</label><select style={inp} value={form.site_id} onChange={e=>setForm(f=>({...f,site_id:e.target.value}))}><option value="">Select...</option>{sites.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+            <div><label style={lbl}>Site *</label><SiteCombobox sites={sites} value={form.site_id} onChange={v=>setForm(f=>({...f,site_id:v}))} placeholder="Select site..." aria-label="Site"/></div>
             <div><label style={lbl}>Date *</label><input type="date" style={inp} value={form.date} onChange={e=>setForm(f=>({...f,date:e.target.value}))}/></div>
             <div><label style={lbl}>Start</label><div style={{display:'flex',gap:'4px'}}><select style={{...inp,flex:1}} value={form.sh} onChange={e=>setForm(f=>({...f,sh:e.target.value}))}>{hrs.map(h=><option key={h}>{h}</option>)}</select><select style={{...inp,flex:1}} value={form.sm} onChange={e=>setForm(f=>({...f,sm:e.target.value}))}>{mins.map(m=><option key={m}>{m}</option>)}</select></div></div>
             <div><label style={lbl}>End</label><div style={{display:'flex',gap:'4px'}}><select style={{...inp,flex:1}} value={form.eh} onChange={e=>setForm(f=>({...f,eh:e.target.value}))}>{hrs.map(h=><option key={h}>{h}</option>)}</select><select style={{...inp,flex:1}} value={form.em} onChange={e=>setForm(f=>({...f,em:e.target.value}))}>{mins.map(m=><option key={m}>{m}</option>)}</select></div></div>

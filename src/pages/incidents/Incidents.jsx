@@ -7,6 +7,7 @@ import { isOwnDataOnly } from '../../lib/scoping'
 import { isNative } from '../../lib/platform'
 import Icon from '../../components/ui/Icon'
 import { useToast } from '../../components/ui/Toast'
+import { EmployeeCombobox, SiteCombobox } from '../../components/ui/Combobox'
 
 const INCIDENT_TYPES = [
   'Trespass','Theft','Vandalism','Assault','Disturbance','Suspicious Person',
@@ -138,12 +139,7 @@ export default function Incidents() {
           {INCIDENT_TYPES.map(t=><option key={t} value={t}>{t}</option>)}
         </select>
         {isOfficer && employees.length > 1 && (
-          <select value={searchEmp || ''} onChange={e=>setSearchEmp(e.target.value||null)} style={selStyle}>
-            <option value="">My Reports</option>
-            {employees.filter(e=>e.id!==profile.employee_id).map(e=>(
-              <option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>
-            ))}
-          </select>
+          <EmployeeCombobox employees={employees.filter(e=>e.id!==profile.employee_id)} value={searchEmp || ''} onChange={v=>setSearchEmp(v||null)} placeholder="My reports" aria-label="Show reports by" style={{minWidth:'200px'}}/>
         )}
       </div>
 
@@ -348,7 +344,7 @@ function IncidentForm({profile,onClose,onSaved}) {
             {step===0&&<>
               <div><label style={lbl}>Incident Type *</label><select value={form.incident_type} onChange={e=>set('incident_type',e.target.value)} style={inp}><option value="">Select...</option>{INCIDENT_TYPES.map(t=><option key={t} value={t}>{t}</option>)}</select></div>
               <div><label style={lbl}>Date & Time *</label><input type="datetime-local" value={form.occurred_at} onChange={e=>set('occurred_at',e.target.value)} style={inp}/></div>
-              <div><label style={lbl}>Site</label><select value={form.site_id} onChange={e=>set('site_id',e.target.value)} style={inp}><option value="">{sites.length===0?'No sites available — add in Site Management':'Select site...'}</option>{sites.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+              <div><label style={lbl}>Site</label><SiteCombobox sites={sites} value={form.site_id} onChange={v=>set('site_id',v)} placeholder={sites.length===0?'No sites available':'Select site...'} aria-label="Site"/></div>
               <div><label style={lbl}>Specific Location</label><input type="text" value={form.location_detail} onChange={e=>set('location_detail',e.target.value)} placeholder="e.g. North parking lot..." style={inp}/></div>
               {employees.length>0&&<div>
                 <label style={lbl}>Officers Involved</label>
@@ -461,7 +457,7 @@ function IncidentForm({profile,onClose,onSaved}) {
               <div><label style={lbl}>Date & Time *</label><input type="datetime-local" value={form.occurred_at} onChange={e=>set('occurred_at',e.target.value)} style={inp}/></div>
             </div>
             <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'14px'}}>
-              <div><label style={lbl}>Site</label><select value={form.site_id} onChange={e=>set('site_id',e.target.value)} style={inp}><option value="">Select...</option>{sites.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+              <div><label style={lbl}>Site</label><SiteCombobox sites={sites} value={form.site_id} onChange={v=>set('site_id',v)} placeholder={sites.length===0?'No sites available':'Select site...'} aria-label="Site"/></div>
               <div><label style={lbl}>Location Detail</label><input type="text" value={form.location_detail} onChange={e=>set('location_detail',e.target.value)} style={inp}/></div>
             </div>
             <div>

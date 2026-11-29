@@ -10,6 +10,7 @@ import { usePermission, usePermissions } from '../../hooks/usePermission'
 import { DOCUMENT_TYPES, MEDICAL_TYPE_HINT } from '../../config/documentTypes'
 import { BUCKETS, buildPath, uploadFile, SignedLink, useSignedUrl } from '../../lib/storageFiles'
 import { dbErrorMessage } from '../../lib/dbErrors'
+import { EmployeeCombobox } from '../../components/ui/Combobox'
 
 const DOC_TYPES = DOCUMENT_TYPES
 const REQUIRED_DOCS = ['guard_license', 'background_check', 'i9', 'w4']
@@ -624,10 +625,7 @@ function WriteupModal({ mode, writeup, employees, companyId, onClose, onSaved })
             <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:'12px', marginBottom:'12px' }}>
               <div>
                 <div style={s.label}>Employee *</div>
-                <select style={{ ...s.input, cursor:'pointer' }} value={form.employee_id} onChange={e => setF('employee_id',e.target.value)} onFocus={inputF} onBlur={inputB}>
-                  <option value="">Select employee...</option>
-                  {employees.map(e => <option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-                </select>
+                <EmployeeCombobox employees={employees} value={form.employee_id} onChange={v => setF('employee_id', v)} placeholder="Select employee..." aria-label="Employee"/>
               </div>
               <div>
                 <div style={s.label}>Type *</div>
@@ -737,10 +735,7 @@ function ESignatureTab({ employees, companyId }) {
     <div>
       <div style={{ ...s.card, marginBottom:'16px' }}>
         <div style={s.cardTitle}>Select Employee</div>
-        <select style={{ ...s.select, width:'100%' }} value={selectedEmp?.id||''} onChange={e=>setSelectedEmp(employees.find(emp=>emp.id===e.target.value)||null)}>
-          <option value="">Choose an employee...</option>
-          {employees.map(emp=><option key={emp.id} value={emp.id}>{emp.first_name} {emp.last_name} — {ROLE_LABELS[emp.role]||emp.role}</option>)}
-        </select>
+        <EmployeeCombobox employees={employees} value={selectedEmp?.id||''} onChange={v=>setSelectedEmp(employees.find(emp=>emp.id===v)||null)} placeholder="Choose an employee..." aria-label="Employee"/>
       </div>
 
       {selectedEmp && (
@@ -831,10 +826,7 @@ function ViolationsTab({ companyId }) {
         ))}
       </div>
       <div style={{ display:'flex', gap:'10px', marginBottom:'14px' }}>
-        <select style={s.select} value={filterEmp} onChange={e=>setFilterEmp(e.target.value)}>
-          <option value="all">All Officers</option>
-          {employees.map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-        </select>
+        <EmployeeCombobox employees={employees} value={filterEmp==='all'?'':filterEmp} onChange={v=>setFilterEmp(v||'all')} placeholder="All officers" aria-label="Filter by officer" style={{minWidth:'200px'}}/>
       </div>
       {visible.length === 0 ? (
         <div style={{ background:'var(--bg-card)', border:'1px solid var(--border-subtle)', borderRadius:'var(--radius-md)', padding:'40px', textAlign:'center' }}>
@@ -911,7 +903,7 @@ function RecognitionTab({ companyId, profile, employees }) {
       ) : (
         <div style={{background:'var(--bg-surface)',border:'1px solid var(--border)',borderRadius:'var(--radius-md)',padding:'16px',marginBottom:'16px'}}>
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px',marginBottom:'10px'}}>
-            <div><div style={lbl2}>Employee *</div><select style={{...inp2,cursor:'pointer'}} value={form.employee_id} onChange={e=>setForm(p=>({...p,employee_id:e.target.value}))}><option value="">Select...</option>{employees.map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}</select></div>
+            <div><div style={lbl2}>Employee *</div><EmployeeCombobox employees={employees} value={form.employee_id} onChange={v=>setForm(p=>({...p,employee_id:v}))} placeholder="Select..." aria-label="Employee"/></div>
             <div><div style={lbl2}>Type</div><select style={{...inp2,cursor:'pointer'}} value={form.recognition_type} onChange={e=>setForm(p=>({...p,recognition_type:e.target.value}))}>{REC_TYPES.map(t=><option key={t}>{t}</option>)}</select></div>
           </div>
           <div style={{marginBottom:'10px'}}><div style={lbl2}>Badge</div><div style={{display:'flex',gap:'6px'}}>{REC_EMOJIS.map(e=><button key={e} onClick={()=>setForm(p=>({...p,badge_emoji:e}))} style={{width:'34px',height:'34px',fontSize:'16px',border:`2px solid ${form.badge_emoji===e?'var(--accent)':'var(--border)'}`,borderRadius:'var(--radius-sm)',cursor:'pointer',background:form.badge_emoji===e?'var(--accent-bg)':'transparent'}}>{e}</button>)}</div></div>

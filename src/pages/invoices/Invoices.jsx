@@ -7,6 +7,7 @@ import { exportInvoicePDF } from '../../lib/pdfExport'
 import { useToast } from '../../components/ui/Toast'
 import { INVOICE_STATUSES } from '../../lib/constants'
 import { usePermission } from '../../hooks/usePermission'
+import { SiteCombobox } from '../../components/ui/Combobox'
 
 const STATUS = {
   draft:       { label:'Draft',       bg:'var(--border)',              color:'var(--text-muted)' },
@@ -548,10 +549,7 @@ function InvoiceFormModal({ invoices, mode, invoice, companyId, onClose, onSaved
               <div style={{ display:'grid', gridTemplateColumns:'1fr 130px 130px auto', gap:'8px', alignItems:'flex-end', marginBottom:'10px' }}>
                 <div>
                   <div style={{ fontSize:'10px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'4px' }}>Site</div>
-                  <select style={{ ...s.inp, cursor:'pointer' }} value={pullForm.site_id} onChange={e => setPullForm(p => ({ ...p, site_id:e.target.value }))} onFocus={inputF} onBlur={inputB}>
-                    <option value="">Select site...</option>
-                    {sites.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                  </select>
+                  <SiteCombobox sites={sites} value={pullForm.site_id} onChange={v => setPullForm(p => ({ ...p, site_id:v }))} placeholder="Select site..." aria-label="Site"/>
                 </div>
                 <div>
                   <div style={{ fontSize:'10px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'4px' }}>From</div>

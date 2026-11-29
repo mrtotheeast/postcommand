@@ -5,6 +5,7 @@ import { withLoadTimeout } from '../../lib/withLoadTimeout'
 import { atLeast } from '../../config/roles'
 import Icon from '../../components/ui/Icon'
 import { useToast } from '../../components/ui/Toast'
+import { SiteCombobox } from '../../components/ui/Combobox'
 
 const STEP_LABELS = ['Basic Info', 'AI Summary', 'Add. Notes', 'Review & Send']
 
@@ -195,10 +196,7 @@ export default function DAR() {
             onBlur={e => e.target.style.borderColor='var(--border-subtle)'}
           />
         </div>
-        <select value={filterSite} onChange={e => setFilterSite(e.target.value)} style={{ ...inp, width:'auto', minWidth:'150px', cursor:'pointer' }}>
-          <option value="all">All Sites</option>
-          {sites.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-        </select>
+        <SiteCombobox sites={sites} value={filterSite==='all'?'':filterSite} onChange={v => setFilterSite(v||'all')} placeholder="All sites" aria-label="Filter by site" style={{ minWidth:'200px' }}/>
         <select value={filterStatus} onChange={e => setFilterStatus(e.target.value)} style={{ ...inp, width:'auto', minWidth:'130px', cursor:'pointer' }}>
           <option value="all">All Status</option>
           <option value="draft">Draft</option>
@@ -519,14 +517,7 @@ Respond ONLY with valid JSON in this format:
         <>
           <div style={fld}>
             <label style={lbl}>Site *</label>
-            <select value={form.site_id} onChange={e => setF('site_id', e.target.value)}
-              style={{ ...inp, cursor:'pointer' }}
-              onFocus={e => e.target.style.borderColor='var(--border-focus)'}
-              onBlur={e => e.target.style.borderColor='var(--border-subtle)'}
-            >
-              <option value="">Select site...</option>
-              {sites.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
+            <SiteCombobox sites={sites} value={form.site_id} onChange={v => setF('site_id', v)} placeholder="Select site..." aria-label="Site"/>
           </div>
           <div style={fld}>
             <label style={lbl}>Shift Label</label>

@@ -6,6 +6,7 @@ import { atLeast, ROLE_LABELS } from '../../config/roles'
 import { scopeToOwnEmployee } from '../../lib/scoping'
 import Icon from '../../components/ui/Icon'
 import { emailTrainingAssigned } from '../../lib/email'
+import { EmployeeCombobox } from '../../components/ui/Combobox'
 
 const COURSE_STATUS  = { draft:'Draft', active:'Active', archived:'Archived' }
 const ASSIGN_STATUS  = { pending:'Pending', in_progress:'In Progress', completed:'Completed', overdue:'Overdue' }
@@ -937,10 +938,7 @@ function BadgesTab({ companyId, employees, employee }) {
                 <div style={{fontSize:'11px',color:'var(--text-muted)',marginBottom:'8px'}}>{holders.length} award{holders.length!==1?'s':''}</div>
                 {assignMode===b.id ? (
                   <div style={{display:'flex',gap:'6px'}}>
-                    <select style={{...inp,flex:1,padding:'5px 8px',height:'32px',fontSize:'11px',cursor:'pointer'}} value={assignEmp} onChange={e=>setAssignEmp(e.target.value)}>
-                      <option value="">Select employee...</option>
-                      {employees.map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-                    </select>
+                    <EmployeeCombobox employees={employees} value={assignEmp} onChange={v=>setAssignEmp(v)} placeholder="Select employee..." aria-label="Employee to assign" style={{flex:1}} inputStyle={{padding:'5px 30px 5px 8px',minHeight:'32px',fontSize:'11px'}}/>
                     <button style={{height:'32px',padding:'0 10px',background:'var(--accent)',color:'var(--text-inverse)',border:'none',borderRadius:'var(--radius-sm)',fontFamily:'var(--font-condensed)',fontSize:'11px',fontWeight:700,cursor:'pointer'}} onClick={()=>assign(b.id)}>AWARD</button>
                     <button style={{height:'32px',padding:'0 8px',background:'transparent',color:'var(--text-muted)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',cursor:'pointer',fontFamily:'var(--font-condensed)',fontSize:'11px'}} onClick={()=>setAssignMode(null)}>✕</button>
                   </div>

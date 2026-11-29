@@ -12,6 +12,7 @@ import CompanySettings from './CompanySettings'
 import { isNative } from '../../lib/platform'
 import { invokeBilling } from '../../lib/billing'
 import ContractSettingsTab from './ContractSettingsTab'
+import { EmployeeCombobox } from '../../components/ui/Combobox'
 
 // ── Shared primitives ─────────────────────────────────────────────────────────
 
@@ -1431,8 +1432,6 @@ function SupervisorAssignmentTab({ companyId }) {
   }
 
   const sup = employees.find(e=>e.id===selectedSup)
-  const foc = e=>{e.target.style.borderColor='var(--border-focus)'}
-  const blr = e=>{e.target.style.borderColor='var(--border)'}
 
   if (loading) return <div style={{...s.card,color:'var(--text-muted)',fontSize:'12px'}}>Loading...</div>
 
@@ -1446,10 +1445,7 @@ function SupervisorAssignmentTab({ companyId }) {
         {msg && <Toast msg={msg.text} type={msg.type}/>}
         <div style={{marginBottom:'16px'}}>
           <div style={s.lbl}>Select Supervisor</div>
-          <select style={{...s.inp,cursor:'pointer'}} value={selectedSup} onChange={e=>setSelectedSup(e.target.value)} onFocus={foc} onBlur={blr}>
-            <option value="">Choose a supervisor...</option>
-            {supervisors.map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name} ({ROLE_LABELS[e.role]||e.role})</option>)}
-          </select>
+          <EmployeeCombobox employees={supervisors} value={selectedSup} onChange={v=>setSelectedSup(v)} placeholder="Choose a supervisor..." aria-label="Supervisor"/>
         </div>
 
         {selectedSup && (

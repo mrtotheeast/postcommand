@@ -8,6 +8,7 @@ import { MapContainer, TileLayer, Marker, Circle, Popup } from 'react-leaflet'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { SignedLink } from '../../lib/storageFiles'
+import { SiteCombobox } from '../../components/ui/Combobox'
 
 delete L.Icon.Default.prototype._getIconUrl
 L.Icon.Default.mergeOptions({
@@ -490,10 +491,7 @@ function ServiceRequestsTab({ companyId, profile, sites }) {
               <select style={{...inp,cursor:'pointer'}} value={form.priority} onChange={e=>setForm(p=>({...p,priority:e.target.value}))}>{SR_PRIORITY.map(p=><option key={p}>{p}</option>)}</select>
             </div>
             <div><div style={{ fontSize:'11px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'5px' }}>Site (optional)</div>
-              <select style={{...inp,cursor:'pointer'}} value={form.site_id} onChange={e=>setForm(p=>({...p,site_id:e.target.value}))}>
-                <option value="">Any / Not site-specific</option>
-                {(sites||[]).map(sv=><option key={sv.id} value={sv.id}>{sv.name}</option>)}
-              </select>
+              <SiteCombobox sites={sites||[]} value={form.site_id} onChange={v=>setForm(p=>({...p,site_id:v}))} placeholder="Any / not site-specific" aria-label="Site"/>
             </div>
             <div><div style={{ fontSize:'11px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'5px' }}>Preferred Date</div>
               <input type="date" style={inp} value={form.preferred_date} onChange={e=>setForm(p=>({...p,preferred_date:e.target.value}))} onFocus={foc} onBlur={blr}/>
