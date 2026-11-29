@@ -11,7 +11,8 @@ import { meetsLevel, PERMISSION_KEYS } from '../../config/roles'
 import Icon from '../../components/ui/Icon'
 import { useToast } from '../../components/ui/Toast'
 import { usePermission, usePermissions } from '../../hooks/usePermission'
-import { DOCUMENT_TYPES, MEDICAL_TYPE_HINT, documentTypeLabel } from '../../config/documentTypes'
+import { DOCUMENT_TYPES, MEDICAL_TYPE_HINT, documentTypeLabel, isMedicalType } from '../../config/documentTypes'
+import { BUCKETS, buildPath, uploadFile, SignedLink } from '../../lib/storageFiles'
 
 function friendlyError(err) {
   const msg = err?.message || ''
@@ -769,6 +770,7 @@ function DocumentsTab({ emp, canEdit }) {
   const [loading, setLoading] = useState(true)
   const [showAdd, setShowAdd] = useState(false)
   const [form, setForm]       = useState({ doc_type:'i9', file_name:'' })
+  const canMedical            = usePermission('employees.view_medical')
   const [uploading, setUploading] = useState(false)
   const [error, setError]     = useState(null)
   const fileRef               = useRef(null)
@@ -784,16 +786,21 @@ function DocumentsTab({ emp, canEdit }) {
 
   async function upload(file) {
     if (!file) return
+    if (isMedicalType(form.doc_type) && !canMedical) { setError('You do not have permission to upload medical documents.'); return }
     setUploading(true); setError(null)
-    const ext = file.name.split('.').pop()
     const fname = form.file_name.trim() || file.name
-    const path = `${emp.company_id}/${emp.id}/${Date.now()}-${fname}.${ext}`
-    const { data: upData, error: upErr } = await supabase.storage.from('employee-documents').upload(path, file, { upsert:true, contentType:file.type })
-    if (upErr) { setError(friendlyError(upErr)); setUploading(false); return }
-    const { data:{ publicUrl } } = supabase.storage.from('employee-documents').getPublicUrl(upData.path)
-    const { error: insErr } = await supabase.from('employee_document').insert({ company_id:emp.company_id, employee_id:emp.id, doc_type:form.doc_type, file_name:fname, file_url:publicUrl, uploaded_at:new Date().toISOString() })
+    // {company}/{employee}/{medical|general}/{uuid}-{name}: storage rules key off the folders.
+    let path
+    try {
+      path = buildPath(BUCKETS.EMPLOYEE_DOCUMENTS, { companyId: emp.company_id, employeeId: emp.id, kind: isMedicalType(form.doc_type) ? 'medical' : 'general', filename: file.name })
+    } catch (e) { setError(e.message); setUploading(false); return }
+    const { path: storedPath, error: upErr } = await uploadFile(BUCKETS.EMPLOYEE_DOCUMENTS, path, file)
+    if (upErr) { setError(upErr); setUploading(false); if (fileRef.current) fileRef.current.value = ''; return }
+    // file_url holds the storage PATH; a signed URL is created when someone clicks View.
+    const { error: insErr } = await supabase.from('employee_document').insert({ company_id:emp.company_id, employee_id:emp.id, doc_type:form.doc_type, file_name:fname, file_url:storedPath, uploaded_at:new Date().toISOString() })
     if (insErr) setError(friendlyError(insErr))
     else { setShowAdd(false); setForm({ doc_type:'i9', file_name:'' }); toast('Document uploaded') }
+    if (fileRef.current) fileRef.current.value = ''
     setUploading(false); load()
   }
 
@@ -818,9 +825,9 @@ function DocumentsTab({ emp, canEdit }) {
             <div>
               <div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'4px'}}>Document Type</div>
               <select style={{background:'var(--bg-input)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'8px 10px',fontSize:'13px',color:'var(--text-primary)',outline:'none',width:'100%',cursor:'pointer'}} value={form.doc_type} onChange={e=>setForm(p=>({...p,doc_type:e.target.value}))}>
-                {DOCUMENT_TYPES.map(t=><option key={t.value} value={t.value}>{t.label}</option>)}
+                {DOCUMENT_TYPES.filter(t => t.value !== 'medical' || canMedical).map(t=><option key={t.value} value={t.value}>{t.label}</option>)}
               </select>
-              <div style={{fontSize:'11px',color:'var(--text-muted)',marginTop:'4px',lineHeight:1.4}}>{MEDICAL_TYPE_HINT}</div>
+              <div style={{fontSize:'11px',color:'var(--text-muted)',marginTop:'4px',lineHeight:1.4}}>{canMedical ? MEDICAL_TYPE_HINT : 'Medical documents can only be uploaded by people allowed to see medical records.'}</div>
             </div>
             <div>
               <div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'4px'}}>File Label (optional)</div>
@@ -845,7 +852,9 @@ function DocumentsTab({ emp, canEdit }) {
                 <div style={{fontSize:'11px',color:'var(--text-muted)'}}>{documentTypeLabel(doc.doc_type)} ·{doc.uploaded_at?new Date(doc.uploaded_at).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):''}</div>
               </div>
               <div style={{display:'flex',gap:'6px'}}>
-                {doc.file_url && <a href={doc.file_url} target="_blank" rel="noreferrer" style={{display:'inline-flex',alignItems:'center',gap:'5px',background:'var(--accent-bg)',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-sm)',color:'var(--accent)',fontFamily:'var(--font-condensed)',fontSize:'11px',fontWeight:700,cursor:'pointer',padding:'0 10px',height:'30px',textDecoration:'none'}}><Icon name="eye" size={11}/>VIEW</a>}
+                {doc.file_url && (isMedicalType(doc.doc_type) && !canMedical
+                  ? <span style={{fontSize:'11px',color:'var(--text-muted)',fontStyle:'italic'}}>Restricted</span>
+                  : <SignedLink bucket={BUCKETS.EMPLOYEE_DOCUMENTS} path={doc.file_url} style={{display:'inline-flex',alignItems:'center',gap:'5px',background:'var(--accent-bg)',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-sm)',color:'var(--accent)',fontFamily:'var(--font-condensed)',fontSize:'11px',fontWeight:700,padding:'0 10px',height:'30px'}}><Icon name="eye" size={11}/>VIEW</SignedLink>)}
                 {canEdit && <button onClick={()=>del(doc.id)} style={{background:'transparent',border:'none',color:'var(--text-muted)',cursor:'pointer',padding:'4px',display:'flex'}}><Icon name="trash-2" size={13}/></button>}
               </div>
             </div>

@@ -3,7 +3,9 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
 import { supabase } from '../../lib/supabase'
 import { loadEmployeeDetail } from '../../lib/employeeData'
-import { documentTypeLabel } from '../../config/documentTypes'
+import { documentTypeLabel, isMedicalType } from '../../config/documentTypes'
+import { BUCKETS, SignedLink } from '../../lib/storageFiles'
+import { usePermission } from '../../hooks/usePermission'
 import { ROLE_LABELS } from '../../config/roles'
 import { dbErrorMessage } from '../../lib/dbErrors'
 import Icon from '../../components/ui/Icon'
@@ -40,6 +42,7 @@ function Row({ label, value }) {
 export default function MyRecord() {
   const { profile } = useAuth()
   const navigate = useNavigate()
+  const canMedical = usePermission('employees.view_medical')
   const [state, setState] = useState({ loading:true, error:null, emp:null, writeups:[], docs:[] })
 
   const load = useCallback(async () => {
@@ -127,7 +130,9 @@ export default function MyRecord() {
                       {d.expiry_date ? ` · Expires ${fmtDate(d.expiry_date)}` : ''}
                     </div>
                   </div>
-                  {d.file_url && <a href={d.file_url} target="_blank" rel="noreferrer" style={{ ...s.ghost, height:'30px', fontSize:'11px' }}><Icon name="eye" size={11}/>VIEW</a>}
+                  {d.file_url && (isMedicalType(d.doc_type) && !canMedical
+                    ? <span style={{ fontSize:'11px', color:'var(--text-muted)', fontStyle:'italic' }}>Restricted</span>
+                    : <SignedLink bucket={BUCKETS.EMPLOYEE_DOCUMENTS} path={d.file_url} style={{ ...s.ghost, height:'30px', fontSize:'11px' }}><Icon name="eye" size={11}/>VIEW</SignedLink>)}
                 </div>
               ))}
           </div>

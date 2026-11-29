@@ -6,8 +6,10 @@ import { ROLE_LABELS, atLeast } from '../../config/roles'
 import Icon from '../../components/ui/Icon'
 import SignaturePad from '../../components/ui/SignaturePad'
 import { useToast } from '../../components/ui/Toast'
-import { usePermissions } from '../../hooks/usePermission'
+import { usePermission, usePermissions } from '../../hooks/usePermission'
 import { DOCUMENT_TYPES, MEDICAL_TYPE_HINT } from '../../config/documentTypes'
+import { BUCKETS, buildPath, uploadFile, SignedLink, useSignedUrl } from '../../lib/storageFiles'
+import { dbErrorMessage } from '../../lib/dbErrors'
 
 const DOC_TYPES = DOCUMENT_TYPES
 const REQUIRED_DOCS = ['guard_license', 'background_check', 'i9', 'w4']
@@ -344,6 +346,7 @@ function OnboardingList({ employees }) {
 }
 
 function EmployeeDocModal({ employee, docs, companyId, onClose, onRefresh }) {
+  const canMedical = usePermission('employees.view_medical')
   const [adding, setAdding]   = useState(false)
   const [saving, setSaving]   = useState(false)
   const [deleting, setDeleting] = useState(null)
@@ -438,9 +441,9 @@ function EmployeeDocModal({ employee, docs, companyId, onClose, onRefresh }) {
               <div>
                 <div style={s.label}>Type</div>
                 <select style={{ ...s.input, cursor: 'pointer' }} value={form.doc_type} onChange={e => setF('doc_type', e.target.value)}>
-                  {DOC_TYPES.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
+                  {DOC_TYPES.filter(d => d.value !== 'medical' || canMedical).map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
                 </select>
-                <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px', lineHeight: 1.4 }}>{MEDICAL_TYPE_HINT}</div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px', lineHeight: 1.4 }}>{canMedical ? MEDICAL_TYPE_HINT : 'Medical documents can only be added by people allowed to see medical records.'}</div>
               </div>
               <div>
                 <div style={s.label}>Document Name</div>
@@ -679,11 +682,21 @@ const SIG_DOCS = [
   { id:'media_policy',    label:'Social Media Policy',       required:false },
 ]
 
+// Shows a stored signature through a signed URL, or an empty pad to sign.
+// SignaturePad reads existingUrl only when it mounts, so it is mounted once the URL is ready.
+function StoredSignaturePad({ path, onSign, onClear }) {
+  const { url, error, loading } = useSignedUrl(BUCKETS.EMPLOYEE_SIGNATURES, path)
+  if (path && loading) return <div style={{ fontSize:'12px', color:'var(--text-muted)' }}>Loading signature...</div>
+  if (path && (error || !url)) return <div style={{ fontSize:'12px', color:'var(--text-muted)', fontStyle:'italic' }}>Signature on file. {error === 'File unavailable.' ? 'Image unavailable.' : error}</div>
+  return <SignaturePad key={url || 'blank'} existingUrl={url} onSign={onSign} onClear={onClear} />
+}
+
 function ESignatureTab({ employees, companyId }) {
   const [selectedEmp, setSelectedEmp] = useState(null)
   const [signatures, setSignatures]   = useState({})
   const [loading, setLoading]         = useState(false)
   const [saved, setSaved]             = useState(false)
+  const [sigError, setSigError]       = useState(null)
 
   useEffect(() => {
     if (!selectedEmp) return
@@ -696,20 +709,25 @@ function ESignatureTab({ employees, companyId }) {
       })
   }, [selectedEmp])
 
+  // signature_url holds the storage PATH ({company}/{employee}/{uuid}.png). Nothing is
+  // saved if the upload fails (previously the raw image data was stored instead).
   async function handleSign(docId, dataUrl) {
     if (!selectedEmp) return
-    let url = dataUrl
+    setSigError(null)
+    let storedPath
     try {
-      const res = await fetch(dataUrl); const blob = await res.blob()
-      const path = `${companyId}/${selectedEmp.id}/${docId}-${Date.now()}.png`
-      const { data, error } = await supabase.storage.from('employee-signatures').upload(path, blob, { upsert:true, contentType:'image/png' })
-      if (!error && data) {
-        const { data:{ publicUrl } } = supabase.storage.from('employee-signatures').getPublicUrl(data.path)
-        url = publicUrl
-      }
-    } catch {}
-    await supabase.from('employee_signature').upsert({ company_id:companyId, employee_id:selectedEmp.id, document_id:docId, signature_url:url, signed_at:new Date().toISOString() }, { onConflict:'employee_id,document_id' })
-    setSignatures(prev => ({ ...prev, [docId]: url }))
+      const blob = await (await fetch(dataUrl)).blob()
+      const path = buildPath(BUCKETS.EMPLOYEE_SIGNATURES, { companyId, employeeId: selectedEmp.id })
+      const { path: up, error } = await uploadFile(BUCKETS.EMPLOYEE_SIGNATURES, path, blob, { contentType: 'image/png' })
+      if (error) { setSigError(error); return }
+      storedPath = up
+    } catch (e) {
+      setSigError(e?.message || 'The signature could not be uploaded. Please try again.')
+      return
+    }
+    const { error: rowErr } = await supabase.from('employee_signature').upsert({ company_id:companyId, employee_id:selectedEmp.id, document_id:docId, signature_url:storedPath, signed_at:new Date().toISOString() }, { onConflict:'employee_id,document_id' })
+    if (rowErr) { setSigError(dbErrorMessage(rowErr, { fallback:'The signature could not be saved.' })); return }
+    setSignatures(prev => ({ ...prev, [docId]: storedPath }))
     setSaved(true); setTimeout(() => setSaved(false), 2000)
   }
 
@@ -734,6 +752,7 @@ function ESignatureTab({ employees, companyId }) {
             </div>
           </div>
           {saved && <div style={{ fontSize:'12px', color:'var(--color-success)', marginBottom:'12px', display:'flex', alignItems:'center', gap:'6px' }}><Icon name="check-circle" size={13}/>Signature saved.</div>}
+          {sigError && <div style={{ fontSize:'12px', color:'var(--color-danger)', marginBottom:'12px' }}>{sigError}</div>}
           {loading ? <div style={{ color:'var(--text-muted)', fontSize:'12px', fontFamily:'var(--font-condensed)', letterSpacing:'1px' }}>LOADING...</div> : (
             <div style={{ display:'flex', flexDirection:'column', gap:'16px' }}>
               {SIG_DOCS.map(doc => {
@@ -745,8 +764,8 @@ function ESignatureTab({ employees, companyId }) {
                       {doc.required && <span style={{ fontSize:'10px', color:'var(--color-danger)', fontFamily:'var(--font-condensed)', letterSpacing:'0.5px' }}>REQUIRED</span>}
                       {existingUrl && <span style={{ fontSize:'10px', color:'var(--color-success)', fontFamily:'var(--font-condensed)', letterSpacing:'0.5px', display:'flex', alignItems:'center', gap:'3px' }}><Icon name="check-circle" size={11}/>SIGNED</span>}
                     </div>
-                    <SignaturePad
-                      existingUrl={existingUrl}
+                    <StoredSignaturePad
+                      path={existingUrl}
                       onSign={(dataUrl) => handleSign(doc.id, dataUrl)}
                       onClear={() => setSignatures(prev => { const n={...prev}; delete n[doc.id]; return n })}
                     />
@@ -998,7 +1017,7 @@ function CompanyDocsTab({ profile, companyId, canEdit }) {
                   </div>
                 </div>
                 <div style={{display:'flex',gap:'8px',flexShrink:0}}>
-                  {doc.file_url && <a href={doc.file_url} target="_blank" rel="noopener noreferrer" style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'transparent',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',color:'var(--text-secondary)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,cursor:'pointer',textDecoration:'none'}}><Icon name="external-link" size={13}/>VIEW</a>}
+                  {doc.file_url && <SignedLink bucket={BUCKETS.HR_DOCUMENTS} path={doc.file_url} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'transparent',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',color:'var(--text-secondary)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700}}><Icon name="external-link" size={13}/>VIEW</SignedLink>}
                   {!canEdit && <button onClick={() => acknowledge(doc)} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--color-success-bg)',border:'1px solid rgba(58,170,106,0.3)',borderRadius:'var(--radius-sm)',color:'var(--color-success)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,cursor:'pointer'}}><Icon name="check" size={13}/>ACKNOWLEDGE</button>}
                 </div>
               </div>
@@ -1021,12 +1040,15 @@ function DocUploadModal({ companyId, profile, onClose, onSaved }) {
   async function save() {
     if (!form.title.trim()) { setError('Title required.'); return }
     setSaving(true); setError(null)
+    // file_url holds the storage PATH ({company}/{uuid}-{name}); a signed URL is made on View.
     let fileUrl = null
     if (file) {
-      const path = `${companyId}/${Date.now()}-${file.name}`
-      const { data: upData, error: upErr } = await supabase.storage.from('hr-documents').upload(path, file, { upsert: true, contentType: file.type })
-      if (upErr) { setError(upErr.message); setSaving(false); return }
-      fileUrl = supabase.storage.from('hr-documents').getPublicUrl(upData.path).data.publicUrl
+      let path
+      try { path = buildPath(BUCKETS.HR_DOCUMENTS, { companyId, filename: file.name }) }
+      catch (e) { setError(e.message); setSaving(false); return }
+      const { path: storedPath, error: upErr } = await uploadFile(BUCKETS.HR_DOCUMENTS, path, file)
+      if (upErr) { setError(upErr); setSaving(false); return }
+      fileUrl = storedPath
     }
     const { error: insErr } = await supabase.from('hr_document').insert({
       company_id: companyId,
