@@ -1,22 +1,42 @@
-// Legacy Gusto proxy - kept for reference. Active integration: ADP Workforce Now
+// Legacy Gusto proxy. The integration was never connected; by default every
+// call gets 410 after the caller is verified. Set GUSTO_ENABLED=true to run the
+// hardened actions below.
+//
+// Every action: signed-in caller with payroll.view (the only payroll key the app
+// knows; a stronger key for submit/sync should replace it), company from the
+// caller only (body company_id ignored), and ids in the body checked against the
+// caller's company. Pay rates from the request are never trusted.
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { requireCaller, requireCompany, requirePermission, rateLimit, HttpError, errorResponse, corsHeaders, type Caller } from '../_shared/auth.ts'
 
 const GUSTO_BASE = 'https://api.gusto.com'
 
 serve(async (req) => {
-  if (req.method === 'OPTIONS') return new Response('ok', { headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type' } })
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
 
-  return new Response(JSON.stringify({ message: 'Gusto integration deprecated. Use ADP Workforce Now.' }), {
-    status: 410,
-    headers: { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' },
-  })
+  let caller!: Caller
+  let company_id!: string
+  try {
+    caller = await requireCaller(req)
+    company_id = requireCompany(caller)
+    await requirePermission(caller, 'payroll.view')
+    await rateLimit(caller, 'gusto-proxy', 30, 3600)
+  } catch (e) {
+    return errorResponse(e)
+  }
 
-  const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!)
+  if (Deno.env.get('GUSTO_ENABLED') !== 'true') {
+    return new Response(JSON.stringify({ message: 'Gusto integration is not available.' }), {
+      status: 410,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    })
+  }
+
+  const supabase = caller.admin
   const clientSecret = Deno.env.get('GUSTO_CLIENT_SECRET')
   const clientId     = Deno.env.get('GUSTO_CLIENT_ID')
 
-  const { action, company_id, ...rest } = await req.json()
+  const { action, ...rest } = await req.json().catch(() => ({}))
 
   async function getAccessToken(): Promise<string | null> {
     const { data } = await supabase.from('gusto_connection').select('*').eq('company_id', company_id).single()
@@ -55,7 +75,7 @@ serve(async (req) => {
     return res.json()
   }
 
-  const cors = { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' }
+  const cors = { ...corsHeaders, 'Content-Type': 'application/json' }
 
   try {
     switch (action) {
@@ -84,6 +104,19 @@ serve(async (req) => {
       }
 
       case 'submit-payroll': {
+        // Every listed employee must belong to the caller's company.
+        // deno-lint-ignore no-explicit-any
+        const listed: any[] = Array.isArray(rest.employees) ? rest.employees : []
+        const ids = listed.map(e => e?.employee_id || e?.id).filter(Boolean)
+        const gustoIds = listed.map(e => e?.gusto_employee_id).filter(Boolean)
+        if (ids.length) {
+          const { count } = await supabase.from('employee').select('id', { count: 'exact', head: true }).eq('company_id', company_id).in('id', ids)
+          if (count !== new Set(ids).size) throw new HttpError(400, 'Employees must be in your company.')
+        }
+        if (gustoIds.length) {
+          const { count } = await supabase.from('employee').select('id', { count: 'exact', head: true }).eq('company_id', company_id).in('gusto_employee_id', gustoIds)
+          if (count !== new Set(gustoIds).size) throw new HttpError(400, 'Employees must be in your company.')
+        }
         const { data: conn } = await supabase.from('gusto_connection').select('gusto_company_id').eq('company_id', company_id).single()
         if (!conn?.gusto_company_id) throw new Error('Gusto company ID not found')
         // Create payroll run in Gusto
@@ -94,7 +127,8 @@ serve(async (req) => {
           end_date:   rest.pay_period_end,
         })
         // Store run locally
-        const totalGross = rest.employees?.reduce((a: number, e: any) => a + ((e.hours || 0) * (e.pay_rate || 0)), 0) || null
+        // Not computed from request pay rates (client-supplied); Gusto holds the real figures.
+        const totalGross = null
         await supabase.from('payroll_run').insert({
           company_id, gusto_payroll_id: String(payroll.id),
           pay_period_start: rest.pay_period_start, pay_period_end: rest.pay_period_end,
@@ -122,8 +156,11 @@ serve(async (req) => {
       }
 
       case 'pay-stub-url': {
-        const payroll = await gustoGet(`/v1/payrolls/${rest.payroll_id}`)
-        const url = payroll?.payroll_confirmation_url || `https://app.gusto.com/payrolls/${rest.payroll_id}`
+        const payrollId = String(rest.payroll_id || '')
+        const { data: run } = await supabase.from('payroll_run').select('id').eq('company_id', company_id).eq('gusto_payroll_id', payrollId).maybeSingle()
+        if (!payrollId || !run) throw new HttpError(404, 'Payroll not found')
+        const payroll = await gustoGet(`/v1/payrolls/${encodeURIComponent(payrollId)}`)
+        const url = payroll?.payroll_confirmation_url || `https://app.gusto.com/payrolls/${encodeURIComponent(payrollId)}`
         return new Response(JSON.stringify({ url }), { headers: cors })
       }
 
@@ -131,6 +168,6 @@ serve(async (req) => {
         return new Response(JSON.stringify({ error: `Unknown action: ${action}` }), { status: 400, headers: cors })
     }
   } catch(err) {
-    return new Response(JSON.stringify({ error: err.message }), { status: 500, headers: cors })
+    return errorResponse(err)
   }
 })
