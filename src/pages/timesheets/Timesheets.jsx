@@ -3,6 +3,7 @@ import { useAuth } from '../../context/AuthContext'
 import { supabase } from '../../lib/supabase'
 import { withLoadTimeout } from '../../lib/withLoadTimeout'
 import { atLeast } from '../../config/roles'
+import { BUCKETS, SignedImage } from '../../lib/storageFiles'
 import { scopeToOwnEmployee } from '../../lib/scoping'
 import Icon from '../../components/ui/Icon'
 import { exportTimesheetPDF } from '../../lib/pdfExport'
@@ -409,8 +410,8 @@ function TimesheetDetail({ts,empName,siteName,canReview,onClose,onUpdated,profil
           </DSec>
           {(ts.clock_in_photo_url||ts.clock_out_photo_url)&&<DSec title="Verification Photos">
             <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'8px'}}>
-              {ts.clock_in_photo_url&&<div><div style={{fontSize:'10px',color:'var(--text-muted)',marginBottom:'4px',textTransform:'uppercase',letterSpacing:'1px'}}>Clock In</div><img src={ts.clock_in_photo_url} alt="" onClick={()=>setPhotoView('in')} style={{width:'100%',aspectRatio:'1',objectFit:'cover',borderRadius:'var(--radius-md)',cursor:'pointer',border:'1px solid var(--border-subtle)'}}/></div>}
-              {ts.clock_out_photo_url&&<div><div style={{fontSize:'10px',color:'var(--text-muted)',marginBottom:'4px',textTransform:'uppercase',letterSpacing:'1px'}}>Clock Out</div><img src={ts.clock_out_photo_url} alt="" onClick={()=>setPhotoView('out')} style={{width:'100%',aspectRatio:'1',objectFit:'cover',borderRadius:'var(--radius-md)',cursor:'pointer',border:'1px solid var(--border-subtle)'}}/></div>}
+              {ts.clock_in_photo_url&&<div><div style={{fontSize:'10px',color:'var(--text-muted)',marginBottom:'4px',textTransform:'uppercase',letterSpacing:'1px'}}>Clock In</div><SignedImage bucket={BUCKETS.TIMESHEET_PHOTOS} path={ts.clock_in_photo_url} alt="Clock-in photo" onClick={()=>setPhotoView('in')} style={{width:'100%',aspectRatio:'1',objectFit:'cover',borderRadius:'var(--radius-md)',cursor:'pointer',border:'1px solid var(--border-subtle)'}}/></div>}
+              {ts.clock_out_photo_url&&<div><div style={{fontSize:'10px',color:'var(--text-muted)',marginBottom:'4px',textTransform:'uppercase',letterSpacing:'1px'}}>Clock Out</div><SignedImage bucket={BUCKETS.TIMESHEET_PHOTOS} path={ts.clock_out_photo_url} alt="Clock-out photo" onClick={()=>setPhotoView('out')} style={{width:'100%',aspectRatio:'1',objectFit:'cover',borderRadius:'var(--radius-md)',cursor:'pointer',border:'1px solid var(--border-subtle)'}}/></div>}
             </div>
           </DSec>}
           {(ts.clock_in_location?.lat||ts.clock_out_location?.lat)&&<DSec title="GPS Location">
@@ -436,7 +437,7 @@ function TimesheetDetail({ts,empName,siteName,canReview,onClose,onUpdated,profil
         )}
       </div>
       {photoView&&<div onClick={()=>setPhotoView(null)} style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.9)',zIndex:300,display:'flex',alignItems:'center',justifyContent:'center'}}>
-        <img src={photoView==='in'?ts.clock_in_photo_url:ts.clock_out_photo_url} alt="" style={{maxWidth:'90vw',maxHeight:'90vh',objectFit:'contain',borderRadius:'var(--radius-md)'}}/>
+        <SignedImage bucket={BUCKETS.TIMESHEET_PHOTOS} path={photoView==='in'?ts.clock_in_photo_url:ts.clock_out_photo_url} alt="Verification photo" style={{maxWidth:'90vw',maxHeight:'90vh',objectFit:'contain',borderRadius:'var(--radius-md)'}}/>
         <button onClick={()=>setPhotoView(null)} style={{position:'absolute',top:'20px',right:'20px',background:'rgba(255,255,255,0.1)',border:'none',color:'white',cursor:'pointer',borderRadius:'50%',width:'44px',height:'44px',display:'flex',alignItems:'center',justifyContent:'center'}}><Icon name="x" size={20}/></button>
       </div>}
     </>

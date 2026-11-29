@@ -6,6 +6,8 @@ import { requestLocationPermission, getCurrentPosition } from '../../lib/locatio
 import { rolesAtOrAbove } from '../../config/roles'
 import { isNative } from '../../lib/platform'
 import { takePhoto } from '../../lib/cameraPermission'
+import { BUCKETS, buildPath, uploadFile } from '../../lib/storageFiles'
+import { useToast } from '../../components/ui/Toast'
 
 async function haptic(type = 'medium') {
   if (!isNative()) return
@@ -45,6 +47,7 @@ const STEPS = { IDLE:'idle', LOADING:'loading', NO_SHIFT:'no_shift', READY_IN:'r
 
 export default function ClockIn() {
   const { profile } = useAuth()
+  const toast = useToast()
   const [step, setStep]           = useState(STEPS.LOADING)
   const [shift, setShift]         = useState(null)
   const [site, setSite]           = useState(null)
@@ -173,15 +176,22 @@ export default function ClockIn() {
       setGpsFailLoc(loc)
       setStep(STEPS.GPS_FAIL)
     }
-  }async function uploadPhoto(dataUrl, filename) {
+  }
+
+  // Uploads to timesheet-photos at {company}/{employee}/{uuid}.jpg and returns the PATH
+  // (stored in clock_in_photo_url / clock_out_photo_url), or null on failure. A failed
+  // upload never blocks clocking in or out; the user is told (clock-in also adds a note).
+  async function uploadPhoto(dataUrl, employeeId) {
     try {
-      const res = await fetch(dataUrl)
-      const blob = await res.blob()
-      const { data, error } = await supabase.storage.from('timesheet-photos').upload(`${profile.company_id}/${filename}`, blob, { contentType: 'image/jpeg', upsert: true })
-      if (error) return null
-      const { data: urlData } = supabase.storage.from('timesheet-photos').getPublicUrl(data.path)
-      return urlData.publicUrl
-    } catch { return null }
+      const blob = await (await fetch(dataUrl)).blob()
+      const path = buildPath(BUCKETS.TIMESHEET_PHOTOS, { companyId: profile.company_id, employeeId })
+      const { path: stored, error } = await uploadFile(BUCKETS.TIMESHEET_PHOTOS, path, blob, { contentType: 'image/jpeg' })
+      if (error) { toast(`Photo not saved: ${error}`, 'error'); return null }
+      return stored
+    } catch {
+      toast('Photo not saved: the photo could not be uploaded.', 'error')
+      return null
+    }
   }
 
   async function clockIn(loc, override=false, reason='') {
@@ -189,7 +199,7 @@ export default function ClockIn() {
     setSaving(true); setError(null)
     try {
       const { data: empData } = await supabase.from('employee').select('id').eq('user_id', profile.id).eq('company_id', profile.company_id).single()
-      const photoUrl = photoIn ? await uploadPhoto(photoIn, `${empData.id}-in-${Date.now()}.jpg`) : null
+      const photoUrl = photoIn ? await uploadPhoto(photoIn, empData.id) : null
       const now = new Date()
       const noteParts = []
       if (override) noteParts.push(`Geofence override: ${reason}. Distance: ${distance}m`)
@@ -213,7 +223,7 @@ export default function ClockIn() {
     haptic('heavy')
     setSaving(true); setError(null)
     try {
-      const photoUrl = photoOut ? await uploadPhoto(photoOut, `${timesheet.employee_id}-out-${Date.now()}.jpg`) : null
+      const photoUrl = photoOut ? await uploadPhoto(photoOut, timesheet.employee_id) : null
       const now = new Date()
       const totalHours = (now - new Date(timesheet.clock_in)) / 3600000
       const { error: tsErr } = await supabase.from('timesheet').update({ clock_out: now.toISOString(), clock_out_location: loc, clock_out_photo_url: photoUrl, total_hours: Number(totalHours.toFixed(2)), status: 'pending' }).eq('id', timesheet.id)
