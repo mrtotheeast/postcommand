@@ -9,6 +9,7 @@ import { useToast } from '../../components/ui/Toast'
 import ClientBilling from './ClientBilling'
 import ArchiveClientDialog from './ArchiveClientDialog'
 import { usePermission } from '../../hooks/usePermission'
+import { BUCKETS, buildPath, uploadFile, SignedLink } from '../../lib/storageFiles'
 import TaxExemptionFields, { TaxExemptionSummary, useCompanyJurisdictions, loadExemptions, validateExemptions, saveExemptions } from './TaxExemptionFields'
 import { dbErrorMessage } from '../../lib/dbErrors'
 import ContractDrawer, { STATUS as SERVICE_STATUS, renewalFlag } from '../contracts/ContractDrawer'
@@ -370,17 +371,18 @@ function ClientContracts({ client, companyId, role, canEdit }) {
   const [uploadingFile, setUploadingFile] = useState(false)
   const fileRef = useRef(null)
 
-  async function uploadFile(file) {
+  // client-contracts at {company}/{client}/{uuid}-{name}; file_url stores the PATH and
+  // View creates a signed URL.
+  async function uploadContractFile(file) {
     setUploadingFile(true)
     try {
-      const path = `${companyId}/${client.id}/${Date.now()}-${file.name}`
-      const { data, error } = await supabase.storage.from('client-contracts').upload(path, file, { upsert: true, contentType: file.type })
-      if (error) { toast('Upload failed: ' + error.message, 'error'); return }
-      const { data: { publicUrl } } = supabase.storage.from('client-contracts').getPublicUrl(data.path)
-      setForm(p => ({ ...p, file_url: publicUrl }))
+      const path = buildPath(BUCKETS.CLIENT_CONTRACTS, { companyId, clientId: client.id, filename: file.name })
+      const { path: storedPath, error } = await uploadFile(BUCKETS.CLIENT_CONTRACTS, path, file)
+      if (error) { toast(error, 'error'); return }
+      setForm(p => ({ ...p, file_url: storedPath }))
       toast('File uploaded')
     } catch(e) {
-      toast('Upload error: ' + (e.message || 'Unknown'), 'error')
+      toast(e?.message || 'The file could not be uploaded. Please try again.', 'error')
     } finally {
       setUploadingFile(false)
     }
@@ -435,11 +437,9 @@ function ClientContracts({ client, companyId, role, canEdit }) {
                 <button type="button" style={{...s.ghost,height:'34px',fontSize:'11px',padding:'0 12px',opacity:uploadingFile?0.6:1}} onClick={()=>fileRef.current?.click()} disabled={uploadingFile}>
                   <Icon name={uploadingFile?'loader':'upload'} size={13}/>{uploadingFile?'UPLOADING…':'UPLOAD FILE'}
                 </button>
-                {form.file_url && <a href={form.file_url} target="_blank" rel="noopener noreferrer" style={{fontSize:'12px',color:'var(--accent)',display:'inline-flex',alignItems:'center',gap:'4px',textDecoration:'none'}}><Icon name="external-link" size={11}/>View</a>}
+                {form.file_url && <SignedLink bucket={BUCKETS.CLIENT_CONTRACTS} path={form.file_url} style={{fontSize:'12px',color:'var(--accent)',display:'inline-flex',alignItems:'center',gap:'4px',background:'transparent',border:'none',padding:0}}><Icon name="external-link" size={11}/>View</SignedLink>}
               </div>
-              <input ref={fileRef} type="file" accept="application/pdf,.pdf,.doc,.docx" style={{display:'none'}} onChange={e=>{if(e.target.files[0])uploadFile(e.target.files[0]);e.target.value=''}}/>
-              <div style={{fontSize:'10px',color:'var(--text-muted)',fontFamily:'var(--font-condensed)',letterSpacing:'0.5px',marginBottom:'4px'}}>OR ENTER URL</div>
-              <input style={s.inp} value={form.file_url} onChange={e=>setForm(p=>({...p,file_url:e.target.value}))} onFocus={foc} onBlur={blr} placeholder="https://..."/>
+              <input ref={fileRef} type="file" accept="application/pdf,.pdf,.doc,.docx" style={{display:'none'}} onChange={e=>{if(e.target.files[0])uploadContractFile(e.target.files[0]);e.target.value=''}}/>
             </div>
           </div>
           <label style={{display:'flex',alignItems:'center',gap:'8px',fontSize:'13px',color:'var(--text-primary)',cursor:'pointer',marginBottom:'12px'}}>
@@ -466,7 +466,7 @@ function ClientContracts({ client, companyId, role, canEdit }) {
                 {c.value && <span style={{color:'var(--accent)',fontWeight:600}}>$ {Number(c.value).toLocaleString()}</span>}
                 {c.auto_renewal && <span style={{color:'var(--color-info)'}}>Auto-renew ✓</span>}
               </div>
-              {c.file_url && <a href={c.file_url} target="_blank" rel="noopener noreferrer" style={{fontSize:'12px',color:'var(--accent)',display:'inline-flex',alignItems:'center',gap:'4px',marginTop:'8px',textDecoration:'none'}}><Icon name="external-link" size={11}/>View Contract</a>}
+              {c.file_url && <div style={{marginTop:'8px'}}><SignedLink bucket={BUCKETS.CLIENT_CONTRACTS} path={c.file_url} style={{fontSize:'12px',color:'var(--accent)',display:'inline-flex',alignItems:'center',gap:'4px',background:'transparent',border:'none',padding:0}}><Icon name="external-link" size={11}/>View Contract</SignedLink></div>}
             </div>
           )
         })
