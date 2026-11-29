@@ -1,5 +1,12 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { requireCaller, requireCompany, requirePermission, rateLimit, HttpError, errorResponse } from '../_shared/auth.ts'
+
+// Builds an invoice PDF for the caller's own company and stores it in the
+// PRIVATE 'invoices' bucket at {company_id}/{invoice_id}.pdf.
+// - Caller must be signed in with invoices.view; company_id in the body is ignored.
+// - invoice.pdf_url now holds the storage PATH, not a public URL.
+// - The response field pdf_url is a signed URL valid for 7 days.
+const SIGNED_URL_SECONDS = 7 * 24 * 60 * 60
 import { PDFDocument, rgb, StandardFonts } from 'https://esm.sh/pdf-lib@1.17.1'
 
 const corsHeaders = {
@@ -45,17 +52,16 @@ serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
 
   try {
-    const { invoice_id, company_id } = await req.json()
-    if (!invoice_id || !company_id) {
-      return new Response(JSON.stringify({ error: 'invoice_id and company_id required' }), {
-        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      })
-    }
+    const caller = await requireCaller(req)
+    const company_id = requireCompany(caller)
+    await requirePermission(caller, 'invoices.view')
+    await rateLimit(caller, 'generate-invoice-pdf', 120, 3600)
 
-    const supabase = createClient(
-      Deno.env.get('SUPABASE_URL')!,
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
-    )
+    const input = await req.json().catch(() => ({}))
+    const invoice_id = typeof input?.invoice_id === 'string' ? input.invoice_id : ''
+    if (!invoice_id) throw new HttpError(400, 'invoice_id required')
+
+    const supabase = caller.admin
 
     const { data: invoice, error: invErr } = await supabase
       .from('invoice')
@@ -64,11 +70,7 @@ serve(async (req) => {
       .eq('company_id', company_id)
       .single()
 
-    if (invErr || !invoice) {
-      return new Response(JSON.stringify({ error: invErr?.message || 'Invoice not found' }), {
-        status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      })
-    }
+    if (invErr || !invoice) throw new HttpError(404, 'Invoice not found')
 
     const { data: company } = await supabase
       .from('company')
@@ -253,32 +255,27 @@ serve(async (req) => {
     const pdfBytes = await pdfDoc.save()
 
     // ── Upload to Storage ────────────────────────────────────────────────────
-    await supabase.storage.createBucket('invoices', { public: true }).catch(() => {})
+    // Created private if missing. An existing public bucket must be switched to
+    // private in the dashboard; this call does not change it.
+    await supabase.storage.createBucket('invoices', { public: false }).catch(() => {})
 
     const path = `${company_id}/${invoice_id}.pdf`
     const { error: uploadErr } = await supabase.storage
       .from('invoices')
       .upload(path, pdfBytes, { contentType: 'application/pdf', upsert: true })
 
-    if (uploadErr) {
-      return new Response(JSON.stringify({ error: `Upload failed: ${uploadErr.message}` }), {
-        status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      })
-    }
+    if (uploadErr) throw new Error(`Upload failed: ${uploadErr.message}`)
 
-    const { data: urlData } = supabase.storage.from('invoices').getPublicUrl(path)
-    const pdf_url = urlData?.publicUrl || null
-
-    if (pdf_url) {
-      await supabase.from('invoice').update({ pdf_url }).eq('id', invoice_id)
-    }
+    // Store the path; hand back a short-lived signed URL.
+    await supabase.from('invoice').update({ pdf_url: path }).eq('id', invoice_id).eq('company_id', company_id)
+    const { data: signed, error: signErr } = await supabase.storage.from('invoices').createSignedUrl(path, SIGNED_URL_SECONDS)
+    if (signErr || !signed?.signedUrl) throw new Error('Could not sign PDF URL')
+    const pdf_url = signed.signedUrl
 
     return new Response(JSON.stringify({ success: true, pdf_url }), {
       status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     })
   } catch (err) {
-    return new Response(JSON.stringify({ error: err.message }), {
-      status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    })
+    return errorResponse(err)
   }
 })

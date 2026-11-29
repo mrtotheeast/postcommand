@@ -284,15 +284,15 @@ export default function Invoices() {
 // ── PDF Preview Modal ─────────────────────────────────────────────────────────
 
 function PdfPreviewModal({ invoice, onClose }) {
-  const [pdfUrl, setPdfUrl]       = useState(invoice.pdf_url || null)
-  const [pdfLoading, setPdfLoading] = useState(!invoice.pdf_url)
+  // invoice.pdf_url now stores a private storage path, not a viewable URL, so the
+  // preview always asks generate-invoice-pdf, which returns a signed URL.
+  const [pdfUrl, setPdfUrl]       = useState(null)
+  const [pdfLoading, setPdfLoading] = useState(true)
   const [pdfError, setPdfError]   = useState(null)
 
   useEffect(() => {
-    if (invoice.pdf_url) return
-    // No cached PDF — generate one now
     supabase.functions.invoke('generate-invoice-pdf', {
-      body: { invoice_id: invoice.id, company_id: invoice.company_id },
+      body: { invoice_id: invoice.id },
     }).then(({ data, error }) => {
       if (error || data?.error) {
         setPdfError('Could not generate PDF. Try downloading instead.')
@@ -467,7 +467,7 @@ function InvoiceFormModal({ invoices, mode, invoice, companyId, onClose, onSaved
             .in('id', [...pendingTimesheetIds])
             .eq('company_id', companyId)
         }
-        supabase.functions.invoke('generate-invoice-pdf', { body: { invoice_id:invId, company_id:companyId } }).catch(() => {})
+        supabase.functions.invoke('generate-invoice-pdf', { body: { invoice_id:invId } }).catch(() => {})
       }
       toast('Invoice saved')
       ok = true

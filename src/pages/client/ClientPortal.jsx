@@ -7,6 +7,7 @@ import Icon from '../../components/ui/Icon'
 import { MapContainer, TileLayer, Marker, Circle, Popup } from 'react-leaflet'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { SignedLink } from '../../lib/storageFiles'
 
 delete L.Icon.Default.prototype._getIconUrl
 L.Icon.Default.mergeOptions({
@@ -770,11 +771,12 @@ function InvoicesTab({ companyId, profile }) {
                   {inv.status?.toUpperCase()}
                 </span>
                 {inv.pdf_url ? (
-                  <a href={inv.pdf_url} target="_blank" rel="noopener noreferrer"
+                  // pdf_url is a storage path in the private 'invoices' bucket; open it through a signed URL.
+                  <SignedLink bucket="invoices" path={inv.pdf_url}
                     onClick={() => { supabase.from('invoice_view_log').insert({ invoice_id:inv.id, company_id:profile.company_id, viewed_by_email:profile.email, client_contact_id:contactId, viewed_at:new Date().toISOString() }).then(()=>{},()=>{}) }}
-                    style={{ display:'inline-flex', alignItems:'center', gap:'6px', padding:'6px 14px', background:'var(--accent)', color:'var(--text-inverse)', borderRadius:'var(--radius-sm)', fontSize:'11px', fontFamily:'var(--font-condensed)', fontWeight:700, letterSpacing:'1px', textDecoration:'none', flexShrink:0 }}>
+                    style={{ display:'inline-flex', alignItems:'center', gap:'6px', padding:'6px 14px', background:'var(--accent)', color:'var(--text-inverse)', borderRadius:'var(--radius-sm)', fontSize:'11px', fontFamily:'var(--font-condensed)', fontWeight:700, letterSpacing:'1px', textDecoration:'none', flexShrink:0, border:'none' }}>
                     <Icon name="external-link" size={12}/>VIEW PDF
-                  </a>
+                  </SignedLink>
                 ) : (
                   <div style={{ width:'85px' }}/>
                 )}
