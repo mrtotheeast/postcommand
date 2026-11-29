@@ -361,7 +361,9 @@ function ServiceContractsSection({ client, companyId, role }) {
   )
 }
 
-function ClientContracts({ client, companyId, role, canEdit }) {
+// Contract files for one client (client_contract rows, files in client-contracts).
+// Also rendered by Settings > Contracts with filesOnly (no service-contracts list).
+export function ClientContracts({ client, companyId, role, canEdit, filesOnly = false }) {
   const toast = useToast()
   const [contracts,     setContracts]     = useState([])
   const [loading,       setLoading]       = useState(true)
@@ -390,10 +392,10 @@ function ClientContracts({ client, companyId, role, canEdit }) {
 
   useEffect(() => {
     const _timer = setTimeout(() => setLoading(false), 10_000)
-    supabase.from('client_contract').select('*').eq('client_id',client.id).order('created_at',{ascending:false})
+    supabase.from('client_contract').select('*').eq('client_id',client.id).eq('company_id',companyId).order('created_at',{ascending:false})
       .then(({data})=>setContracts(data||[])).finally(()=>{ clearTimeout(_timer); setLoading(false) })
     return () => clearTimeout(_timer)
-  }, [client.id])
+  }, [client.id, companyId])
 
   async function save() {
     if (!form.title.trim()) return
@@ -404,7 +406,9 @@ function ClientContracts({ client, companyId, role, canEdit }) {
       setShowNew(false); setForm({title:'',file_url:'',start_date:'',end_date:'',value:'',auto_renewal:false,status:'active'})
       const {data} = await supabase.from('client_contract').select('*').eq('client_id',client.id).eq('company_id',companyId).order('created_at',{ascending:false})
       setContracts(data||[])
+      toast('Contract saved')
     } catch(e) {
+      toast(dbErrorMessage(e, { fallback:'The contract could not be saved.' }), 'error')
     } finally {
       setSaving(false)
     }
@@ -416,7 +420,7 @@ function ClientContracts({ client, companyId, role, canEdit }) {
 
   return (
     <div style={{padding:'16px 20px'}}>
-      <ServiceContractsSection client={client} companyId={companyId} role={role} />
+      {!filesOnly && <ServiceContractsSection client={client} companyId={companyId} role={role} />}
 
       <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:'10px'}}>
         <div style={{fontSize:'10px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1.5px',fontFamily:'var(--font-condensed)'}}>Uploaded Documents ({contracts.length})</div>
