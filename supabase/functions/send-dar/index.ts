@@ -1,5 +1,13 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { requireCaller, requireCompany, rankLevel, rateLimit, esc, isEmail, HttpError, errorResponse } from '../_shared/auth.ts'
+
+// Sends a Daily Activity Report by email and to in-app recipients.
+// Caller must be signed in, sergeant rank or higher (DAR.jsx creates DARs at
+// sergeant and up), and the DAR must belong to the caller's company.
+// external_emails: at most 10, each a valid address. in_app_recipients:
+// user_profile ids in the caller's company. 30 sends per hour per user.
+const SUPERVISOR_RANK = 3
+const MAX_EXTERNAL = 10
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -10,13 +18,22 @@ serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
 
   try {
-    const { dar_id, in_app_recipients = [], external_emails = [] } = await req.json()
-    if (!dar_id) return new Response(JSON.stringify({ error: 'dar_id required' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+    const caller = await requireCaller(req)
+    const companyId = requireCompany(caller)
+    if ((await rankLevel(caller)) < SUPERVISOR_RANK) throw new HttpError(403, 'Forbidden')
+    await rateLimit(caller, 'send-dar', 30, 3600)
 
-    const supabase = createClient(
-      Deno.env.get('SUPABASE_URL')!,
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
-    )
+    const input = await req.json().catch(() => ({}))
+    const dar_id = typeof input?.dar_id === 'string' ? input.dar_id : ''
+    if (!dar_id) throw new HttpError(400, 'dar_id required')
+    const external_emails: string[] = Array.isArray(input?.external_emails) ? input.external_emails.map((e: unknown) => String(e).trim()).filter(Boolean) : []
+    const in_app_recipients: string[] = Array.isArray(input?.in_app_recipients) ? input.in_app_recipients.filter((x: unknown) => typeof x === 'string') : []
+    if (external_emails.length > MAX_EXTERNAL) throw new HttpError(400, `At most ${MAX_EXTERNAL} external email addresses.`)
+    const badEmail = external_emails.find(e => !isEmail(e))
+    if (badEmail) throw new HttpError(400, `Invalid email address: ${badEmail}`)
+    if (in_app_recipients.length > 100) throw new HttpError(400, 'Too many recipients.')
+
+    const supabase = caller.admin
 
     const { data: dar, error: darErr } = await supabase
       .from('dar')
@@ -24,23 +41,26 @@ serve(async (req) => {
       .eq('id', dar_id)
       .single()
 
-    if (darErr || !dar) {
-      return new Response(JSON.stringify({ error: 'DAR not found' }), { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
-    }
+    // Same "not found" answer whether the DAR is missing or belongs to another company.
+    if (darErr || !dar || dar.company_id !== companyId) throw new HttpError(404, 'DAR not found')
 
-    const companyName  = dar.company?.name || 'PostCommand'
-    const siteName     = dar.site?.name || '—'
-    const shiftDate    = dar.shift_date
+    // Raw values (subject line) and HTML-escaped values (email body).
+    const rawSite      = dar.site?.name || 'Site'
+    const rawDate      = dar.shift_date
       ? new Date(dar.shift_date + 'T00:00:00').toLocaleDateString('en-US', { weekday:'long', month:'long', day:'numeric', year:'numeric' })
-      : '—'
-    const shiftLabel   = dar.shift_label || 'General Shift'
-    const pdfUrl       = dar.pdf_url || null
+      : 'Date not set'
+    const companyName  = esc(dar.company?.name || 'PostCommand')
+    const siteName     = esc(rawSite)
+    const shiftDate    = esc(rawDate)
+    const shiftLabel   = esc(dar.shift_label || 'General Shift')
+    const pdfUrl       = typeof dar.pdf_url === 'string' && /^https:\/\//.test(dar.pdf_url) ? esc(dar.pdf_url) : null
     const accentColor  = '#c9a227'
 
     // Build email HTML
     function buildEmailHtml(recipientName?: string): string {
-      function row(label: string, value: string | null) {
-        if (!value?.trim()) return ''
+      function row(label: string, raw: string | null) {
+        if (!raw?.trim()) return ''
+        const value = esc(raw)
         return `
           <tr>
             <td style="padding:10px 0;border-bottom:1px solid #eee;vertical-align:top;width:160px">
@@ -78,7 +98,7 @@ serve(async (req) => {
   </td></tr>
   ${pdfUrl ? `<tr><td style="padding:0 32px 24px"><a href="${pdfUrl}" style="display:inline-block;background:${accentColor};color:#fff;text-decoration:none;padding:10px 24px;border-radius:6px;font-size:12px;font-weight:700;letter-spacing:1px">DOWNLOAD PDF</a></td></tr>` : ''}
   <tr><td style="background:#f8f8f8;padding:16px 32px;border-top:1px solid #eee">
-    <p style="margin:0;font-size:11px;color:#aaa">${companyName}${dar.company?.company_phone ? ' &middot; ' + dar.company.company_phone : ''}${dar.company?.company_email ? ' &middot; ' + dar.company.company_email : ''}</p>
+    <p style="margin:0;font-size:11px;color:#aaa">${companyName}${dar.company?.company_phone ? ' &middot; ' + esc(dar.company.company_phone) : ''}${dar.company?.company_email ? ' &middot; ' + esc(dar.company.company_email) : ''}</p>
   </td></tr>
 </table>
 </td></tr>
@@ -93,7 +113,7 @@ serve(async (req) => {
     }
 
     const fromAddress = 'PostCommand <noreply@postcommand.app>'
-    const subject     = `Daily Activity Report — ${siteName} · ${shiftDate}`
+    const subject     = `Daily Activity Report: ${rawSite}, ${rawDate}`
 
     // Fetch in-app recipient profiles for their emails
     let inAppEmailMap: Record<string, string> = {}
@@ -102,6 +122,8 @@ serve(async (req) => {
         .from('user_profile')
         .select('id, email, first_name')
         .in('id', in_app_recipients)
+        .eq('company_id', companyId)
+      if ((profiles || []).length !== new Set(in_app_recipients).size) throw new HttpError(400, 'Recipients must be in your company.')
       ;(profiles || []).forEach((p: { id: string; email: string; first_name: string }) => {
         inAppEmailMap[p.id] = p.email
       })
@@ -109,7 +131,7 @@ serve(async (req) => {
 
     // Collect unique emails for external sends
     const allExternalEmails = new Set<string>([
-      ...external_emails.filter((e: string) => e.includes('@')),
+      ...external_emails,
       ...Object.values(inAppEmailMap).filter(Boolean),
     ])
 
@@ -139,7 +161,7 @@ serve(async (req) => {
         dar_id,
         user_id: uid,
         email: inAppEmailMap[uid] || null,
-        company_id: dar.company?.id || null,
+        company_id: companyId,
       }))
       await supabase.from('dar_recipient').upsert(rows, { onConflict: 'dar_id,user_id', ignoreDuplicates: true })
     }
@@ -149,15 +171,13 @@ serve(async (req) => {
       .from('dar')
       .update({ status: 'sent', sent_at: new Date().toISOString() })
       .eq('id', dar_id)
+      .eq('company_id', companyId)
 
     return new Response(JSON.stringify({ success: true, emailResults }), {
       status: 200,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     })
   } catch (err) {
-    return new Response(JSON.stringify({ error: err.message }), {
-      status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    })
+    return errorResponse(err)
   }
 })
