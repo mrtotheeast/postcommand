@@ -35,7 +35,7 @@ function fmtDate(d){ return d.toLocaleDateString('en-US',{month:'short',day:'num
 
 // ── OT Helper ─────────────────────────────────────────────────────────────────
 
-async function checkOT(employeeId, companyId, shiftStart, shiftEnd, weekStartDay, otThreshold) {
+async function checkOT(employeeId, companyId, shiftStart, shiftEnd, weekStartDay, otThreshold, excludeShiftId = null) {
   const shiftDate = new Date(shiftStart)
   const daysBack = (shiftDate.getDay() - weekStartDay + 7) % 7
   const weekStart = new Date(shiftDate)
@@ -46,14 +46,14 @@ async function checkOT(employeeId, companyId, shiftStart, shiftEnd, weekStartDay
 
   const { data } = await supabase
     .from('shift')
-    .select('start_time,end_time')
+    .select('id,start_time,end_time')
     .eq('company_id', companyId)
     .eq('employee_id', employeeId)
     .neq('status', 'cancelled')
     .gte('start_time', weekStart.toISOString())
     .lt('start_time', weekEnd.toISOString())
 
-  const currentHours = (data || []).reduce((acc, s) => {
+  const currentHours = (data || []).filter(s => s.id !== excludeShiftId).reduce((acc, s) => {
     if (!s.start_time || !s.end_time) return acc
     return acc + (new Date(s.end_time) - new Date(s.start_time)) / 3600000
   }, 0)
@@ -147,6 +147,7 @@ export default function Scheduling() {
   const [selSites, setSelSites]         = useState(new Set())
   const [otSettings, setOtSettings]     = useState(null)
   const [copyShift, setCopyShift]        = useState(null)
+  const [editingShift, setEditingShift]  = useState(null)
 
   const canCreate  = atLeast(profile?.role, 'sergeant')
   const canApprove = atLeast(profile?.role, 'lieutenant')
@@ -396,6 +397,20 @@ export default function Scheduling() {
             }
           }}
           onDeleted={() => { setSelected(null); loadAll() }}
+          onEdit={(sh) => { setSelected(null); setEditingShift(sh) }}
+        />
+      )}
+      {editingShift && (
+        <CreateShiftModal
+          editShift={editingShift}
+          employees={assignable}
+          sites={sites}
+          companyId={profile.company_id}
+          createdBy={creatorEmpId}
+          onClose={() => setEditingShift(null)}
+          onSaved={() => { setEditingShift(null); loadAll() }}
+          onRefresh={loadAll}
+          otSettings={otSettings}
         />
       )}
       {showCreate && (
@@ -726,7 +741,7 @@ function ShiftBlock({ shift, siteName, onClick, onCopy }) {
 
 // ── Shift Detail ──────────────────────────────────────────────────────────────
 
-function ShiftDetail({shift,companyId,empName,siteName,canApprove,canPublish,canCreate,onClose,onStatusChange,onDeleted}){
+function ShiftDetail({shift,companyId,empName,siteName,canApprove,canPublish,canCreate,onClose,onStatusChange,onDeleted,onEdit}){
   const ss=STATUS_STYLES[shift.status]||STATUS_STYLES.draft
   const [conf,setConf]=useState(false)
   const [deleting,setDeleting]=useState(false)
@@ -764,6 +779,7 @@ function ShiftDetail({shift,companyId,empName,siteName,canApprove,canPublish,can
         {shift.notes&&<SD title="Notes"><p style={{fontSize:'13px',color:'var(--text-secondary)',lineHeight:1.5,margin:0}}>{shift.notes}</p></SD>}
       </div>
       <div style={{padding:'16px 20px',borderTop:'1px solid var(--border)',display:'flex',flexDirection:'column',gap:'8px',flexShrink:0}}>
+        {(shift.status==='draft'||shift.status==='published')&&canCreate&&onEdit&&<button onClick={()=>onEdit(shift)} style={{height:'44px',background:'transparent',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-md)',color:'var(--accent)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',gap:'8px'}}><Icon name="edit-2" size={14}/>EDIT SHIFT</button>}
         {shift.status==='draft'&&canApprove&&<button onClick={()=>onStatusChange(shift.id,'approved')} style={{height:'44px',background:'var(--color-success-bg)',border:'1px solid rgba(58,170,106,0.3)',borderRadius:'var(--radius-md)',color:'var(--color-success)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',gap:'8px'}}><Icon name="check" size={15}/>APPROVE SHIFT</button>}
         {shift.status==='approved'&&canPublish&&<button onClick={()=>onStatusChange(shift.id,'published')} style={{height:'44px',background:'var(--accent-bg)',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-md)',color:'var(--accent)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',gap:'8px'}}><Icon name="eye" size={15}/>PUBLISH TO OFFICERS</button>}
         {canCreate&&shift.status!=='cancelled'&&(conf?
@@ -780,11 +796,18 @@ function ShiftDetail({shift,companyId,empName,siteName,canApprove,canPublish,can
 
 // ── Create Shift Modal ────────────────────────────────────────────────────────
 
-function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,prefillDate,prefillSiteId,onClose,onSaved,onRefresh,otSettings}){
+// Create a shift, or edit one when editShift is given (same fields and validation).
+function shiftToForm(shift){
+  const st=new Date(shift.start_time), en=new Date(shift.end_time)
+  const p=n=>String(n).padStart(2,'0')
+  const localDate=`${st.getFullYear()}-${p(st.getMonth()+1)}-${p(st.getDate())}`
+  return {employee_id:shift.employee_id||'',site_id:shift.site_id||'',date:localDate,sh:p(st.getHours()),sm:p(st.getMinutes()),eh:p(en.getHours()),em:p(en.getMinutes()),role:shift.role||'officer',is_armed:!!shift.is_armed,notes:shift.notes||''}
+}
+function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,prefillDate,prefillSiteId,onClose,onSaved,onRefresh,otSettings,editShift=null}){
   const toast = useToast()
   const today=new Date().toISOString().split('T')[0]
   const prefillDateStr = prefillDate ? prefillDate.toISOString().split('T')[0] : today
-  const [form,setForm]=useState({employee_id:prefillEmpId||'',site_id:prefillSiteId||'',date:prefillDateStr,sh:'08',sm:'00',eh:'16',em:'00',role:'officer',is_armed:false,notes:''})
+  const [form,setForm]=useState(()=>editShift?shiftToForm(editShift):{employee_id:prefillEmpId||'',site_id:prefillSiteId||'',date:prefillDateStr,sh:'08',sm:'00',eh:'16',em:'00',role:'officer',is_armed:false,notes:''})
   const [saving,setSaving]=useState(false)
   const [error,setError]=useState(null)
   const [conflict,setConflict]=useState(null)
@@ -797,7 +820,9 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
     const start=new Date(form.date+'T'+form.sh+':'+form.sm+':00')
     const end=new Date(form.date+'T'+form.eh+':'+form.em+':00')
     if(end<=start){setConflict(null);return}
-    supabase.from('shift').select('id,start_time,end_time,site_id').eq('company_id',companyId).eq('employee_id',form.employee_id).neq('status','cancelled').gte('start_time',new Date(form.date+'T00:00:00').toISOString()).lte('start_time',new Date(form.date+'T23:59:59').toISOString())
+    let q=supabase.from('shift').select('id,start_time,end_time,site_id').eq('company_id',companyId).eq('employee_id',form.employee_id).neq('status','cancelled')
+    if(editShift) q=q.neq('id',editShift.id)
+    q.gte('start_time',new Date(form.date+'T00:00:00').toISOString()).lte('start_time',new Date(form.date+'T23:59:59').toISOString())
       .then(({data})=>{
         const ov=(data||[]).find(s=>{ const sS=new Date(s.start_time),sE=new Date(s.end_time); return start<sE&&end>sS })
         if(ov){ const site=sites.find(s=>s.id===ov.site_id); setConflict({siteName:site?.name||'another site',startTime:new Date(ov.start_time).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'}),endTime:new Date(ov.end_time).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'})}) }
@@ -817,7 +842,7 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
     if(end<=start){setError('End time must be after start time.');setSaving(false);return}
     if(otSettings?.ot_weekly_hours && otSettings?.ot_week_start!==undefined && form.employee_id){
       try{
-        const otResult=await checkOT(form.employee_id,companyId,start,end,otSettings.ot_week_start,otSettings.ot_weekly_hours)
+        const otResult=await checkOT(form.employee_id,companyId,start,end,otSettings.ot_week_start,otSettings.ot_weekly_hours,editShift?.id||null)
         if(otResult.wouldExceed){setSaving(false);setOtPending({result:otResult,start,end});return}
       }catch{setSaving(false);return}
     }
@@ -826,6 +851,21 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
   async function doSave(logOT,otResult,start,end){
     setSaving(true)
     try{
+      if(editShift){
+        // Status is kept. A blocked update (RLS) changes 0 rows, so check one came back.
+        const changes={employee_id:form.employee_id,site_id:form.site_id,start_time:start.toISOString(),end_time:end.toISOString(),role:form.role,is_armed:form.is_armed,notes:form.notes||null}
+        const{data:updated,error:upErr}=await supabase.from('shift').update(changes).eq('id',editShift.id).eq('company_id',companyId).select('id')
+        if(upErr) throw upErr
+        if(!updated?.length) throw RANK_REJECTION
+        if(logOT&&otResult){
+          try{
+            await supabase.from('ot_override_log').insert({company_id:companyId,employee_id:form.employee_id,shift_id:editShift.id,week_start_date:otResult.weekStartDate,projected_hours:otResult.projectedHours,ot_threshold:otSettings.ot_weekly_hours,ot_hours:otResult.otHours,approved_by_employee_id:createdBy})
+          }catch{}
+        }
+        toast('Shift updated')
+        onSaved()
+        return
+      }
       const payload={company_id:companyId,employee_id:form.employee_id,site_id:form.site_id,start_time:start.toISOString(),end_time:end.toISOString(),role:form.role,is_armed:form.is_armed,notes:form.notes||null,status:'draft',created_by:createdBy}
       // Only request the returned id when we need it for the override log — avoids SELECT RLS issues on plain saves
       const q=logOT?supabase.from('shift').insert(payload).select('id').single():supabase.from('shift').insert(payload)
@@ -846,14 +886,15 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
     }
   }
   const hrs=Array.from({length:24},(_,i)=>String(i).padStart(2,'0'))
-  const mins=['00','15','30','45']
+  // Quarter hours, plus an edited shift's own minutes if they are not on the quarter.
+  const mins=[...new Set(['00','15','30','45',form.sm,form.em])].sort()
   const inp={width:'100%',padding:'10px 12px',background:'var(--bg-input)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',color:'var(--text-primary)',fontSize:'13px',outline:'none',boxSizing:'border-box',height:'44px'}
   const lbl={fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',display:'block',marginBottom:'6px'}
   return <>
     <div onClick={onClose} style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.6)',zIndex:200,backdropFilter:'blur(2px)'}}/>
     <div style={{position:'fixed',top:'50%',left:'50%',transform:'translate(-50%,-50%)',width:'min(480px,95vw)',background:'var(--bg-surface)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-lg)',zIndex:201,display:'flex',flexDirection:'column',maxHeight:'90vh',boxShadow:'var(--shadow-modal)'}}>
       <div style={{padding:'18px 24px',borderBottom:'1px solid var(--border)',display:'flex',alignItems:'center',justifyContent:'space-between',flexShrink:0}}>
-        <div style={{fontFamily:'var(--font-display)',fontSize:'18px',letterSpacing:'2px',color:'var(--text-primary)'}}>CREATE SHIFT</div>
+        <div style={{fontFamily:'var(--font-display)',fontSize:'18px',letterSpacing:'2px',color:'var(--text-primary)'}}>{editShift?'EDIT SHIFT':'CREATE SHIFT'}</div>
         <button onClick={onClose} style={{background:'transparent',border:'none',color:'var(--text-muted)',cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',minHeight:'44px',minWidth:'44px'}}><Icon name="x" size={18}/></button>
       </div>
       <div style={{flex:1,overflowY:'auto',padding:'20px 24px',display:'flex',flexDirection:'column',gap:'14px'}}>
@@ -882,7 +923,7 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
       ):(
         <div style={{padding:'16px 24px',borderTop:'1px solid var(--border)',display:'flex',gap:'10px',flexShrink:0}}>
           <button onClick={onClose} style={{flex:1,height:'44px',background:'transparent',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',color:'var(--text-secondary)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer'}}>CANCEL</button>
-          <button onClick={handleSave} disabled={saving} style={{flex:2,height:'44px',background:saving?'var(--accent-dark)':'var(--accent)',border:'none',borderRadius:'var(--radius-md)',color:'var(--text-inverse)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:saving?'not-allowed':'pointer'}}>{saving?'SAVING...':'SAVE SHIFT'}</button>
+          <button onClick={handleSave} disabled={saving} style={{flex:2,height:'44px',background:saving?'var(--accent-dark)':'var(--accent)',border:'none',borderRadius:'var(--radius-md)',color:'var(--text-inverse)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:saving?'not-allowed':'pointer'}}>{saving?'SAVING...':editShift?'SAVE CHANGES':'SAVE SHIFT'}</button>
         </div>
       )}
     </div>
