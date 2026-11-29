@@ -20,6 +20,12 @@ export const DOCUMENT_TYPES = [
 
 export const MEDICAL_TYPE_HINT = 'Anything about health, injury, illness or a doctor visit must use Medical. Medical documents are visible only to people allowed to see medical records.'
 
+// Same rule the database uses to treat a document as medical.
+const MEDICAL_WORDS = /medical|doctor|physician|health|diagnos/i
+export function isMedicalType(docType) {
+  return MEDICAL_WORDS.test(String(docType || ''))
+}
+
 // Label for a stored doc_type. Older rows hold free text (e.g. "Doctor Note"); show those as-is.
 export function documentTypeLabel(value) {
   return DOCUMENT_TYPES.find(t => t.value === value)?.label || value || 'Document'
