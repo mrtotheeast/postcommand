@@ -5,6 +5,7 @@
 // Schedule: run weekly via Supabase cron (every Monday 08:00)
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { hasCronSecret, requireCaller, requireCompany, requirePermission, rateLimit, errorResponse } from '../_shared/auth.ts'
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -16,6 +17,21 @@ const APP_URL = Deno.env.get('APP_URL') || 'https://postcommand.app'
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
+
+  // Weekly cron (x-cron-secret) covers every company. The HR page's manual
+  // "send reminders" button runs it for the caller's own company only and needs
+  // the hr.documents permission.
+  let onlyCompanyId: string | null = null
+  if (!hasCronSecret(req)) {
+    try {
+      const caller = await requireCaller(req)
+      onlyCompanyId = requireCompany(caller)
+      await requirePermission(caller, 'hr.documents')
+      await rateLimit(caller, 'cert-reminders', 5, 3600)
+    } catch (e) {
+      return errorResponse(e)
+    }
+  }
 
   try {
     const supabase = createClient(
@@ -35,6 +51,7 @@ Deno.serve(async (req) => {
       .select('id, employee_id, company_id, doc_name, doc_type, expiry_date')
       .lte('expiry_date', in30Str)
       .not('expiry_date', 'is', null)
+      .match(onlyCompanyId ? { company_id: onlyCompanyId } : {})
 
     if (!expiringDocs?.length) {
       return new Response(JSON.stringify({ sent: 0, message: 'No expiring docs found' }), {

@@ -1,5 +1,6 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { hasCronSecret, requireCaller, isPlatformOwner, corsHeaders } from '../_shared/auth.ts'
 
 // CCW Monitor — runs monthly via cron-job.org
 // Checks handgunlaw.us for the last-updated date on the reciprocity PDF
@@ -7,6 +8,17 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 // Super Admin reviews and approves the update before it goes live
 
 serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
+  // Monthly cron (x-cron-secret) or a manual run from the Platform page by the
+  // platform-owner super admin (their JWT). Everyone else gets 401/403.
+  if (!hasCronSecret(req)) {
+    try {
+      const caller = await requireCaller(req)
+      if (!(await isPlatformOwner(caller))) return new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+    } catch {
+      return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+    }
+  }
   try {
     const supabase = createClient(
       Deno.env.get('SUPABASE_URL')!,
@@ -62,12 +74,12 @@ serve(async (req) => {
       checked_at: checkDate,
       source_last_modified: sourceLastModified,
       message: needsReview ? 'Update available — admin review required' : 'Data is current'
-    }), { headers: { 'Content-Type': 'application/json' } })
+    }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
 
   } catch (error) {
     return new Response(JSON.stringify({ error: error.message }), {
       status: 500,
-      headers: { 'Content-Type': 'application/json' }
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' }
     })
   }
 })
