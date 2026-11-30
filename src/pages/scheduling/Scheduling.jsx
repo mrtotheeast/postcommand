@@ -797,6 +797,17 @@ function ShiftDetail({shift,companyId,empName,siteName,canApprove,canPublish,can
 
 // ── Create Shift Modal ────────────────────────────────────────────────────────
 
+// Start and end for a shift form. An end time earlier than the start means the
+// shift ends the next day (overnight). Equal times are not a valid shift.
+function shiftTimes(form){
+  const start=new Date(form.date+'T'+form.sh+':'+form.sm+':00')
+  const end=new Date(form.date+'T'+form.eh+':'+form.em+':00')
+  const same=form.sh===form.eh&&form.sm===form.em
+  const overnight=!same&&end<start
+  if(overnight) end.setDate(end.getDate()+1)   // setDate keeps local time across DST changes
+  return {start,end,overnight,same}
+}
+
 // Create a shift, or edit one when editShift is given (same fields and validation).
 function shiftToForm(shift){
   const st=new Date(shift.start_time), en=new Date(shift.end_time)
@@ -818,12 +829,12 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
 
   useEffect(()=>{
     if(!form.employee_id||!form.date){setConflict(null);return}
-    const start=new Date(form.date+'T'+form.sh+':'+form.sm+':00')
-    const end=new Date(form.date+'T'+form.eh+':'+form.em+':00')
-    if(end<=start){setConflict(null);return}
+    const {start,end,same}=shiftTimes(form)
+    if(same||isNaN(start.getTime())){setConflict(null);return}
+    // Any shift that overlaps, including one that started the evening before (overnight).
     let q=supabase.from('shift').select('id,start_time,end_time,site_id').eq('company_id',companyId).eq('employee_id',form.employee_id).neq('status','cancelled')
     if(editShift) q=q.neq('id',editShift.id)
-    q.gte('start_time',new Date(form.date+'T00:00:00').toISOString()).lte('start_time',new Date(form.date+'T23:59:59').toISOString())
+    q.gte('start_time',new Date(start.getTime()-24*3600*1000).toISOString()).lt('start_time',end.toISOString())
       .then(({data})=>{
         const ov=(data||[]).find(s=>{ const sS=new Date(s.start_time),sE=new Date(s.end_time); return start<sE&&end>sS })
         if(ov){ const site=sites.find(s=>s.id===ov.site_id); setConflict({siteName:site?.name||'another site',startTime:new Date(ov.start_time).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'}),endTime:new Date(ov.end_time).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'})}) }
@@ -837,10 +848,9 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
     // Compute start/end once here so doSave always uses the date that was
     // visible when the user clicked Save — avoids any stale-closure mismatch
     // when the component re-renders between the date change and the save.
-    const start=new Date(form.date+'T'+form.sh+':'+form.sm+':00')
-    const end=new Date(form.date+'T'+form.eh+':'+form.em+':00')
+    const {start,end,same}=shiftTimes(form)
     if(isNaN(start.getTime())||isNaN(end.getTime())){setError('Invalid date or time.');setSaving(false);return}
-    if(end<=start){setError('End time must be after start time.');setSaving(false);return}
+    if(same){setError('Start and end time cannot be the same.');setSaving(false);return}
     if(otSettings?.ot_weekly_hours && otSettings?.ot_week_start!==undefined && form.employee_id){
       try{
         const otResult=await checkOT(form.employee_id,companyId,start,end,otSettings.ot_week_start,otSettings.ot_weekly_hours,editShift?.id||null)
@@ -906,7 +916,7 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
         <div><label style={lbl}>Date *</label><input type="date" value={form.date} onChange={e=>set('date',e.target.value)} style={inp}/></div>
         <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'12px'}}>
           <div><label style={lbl}>Start Time</label><div style={{display:'flex',gap:'6px'}}><select value={form.sh} onChange={e=>set('sh',e.target.value)} style={{...inp,flex:1}}>{hrs.map(h=><option key={h} value={h}>{h}</option>)}</select><select value={form.sm} onChange={e=>set('sm',e.target.value)} style={{...inp,flex:1}}>{mins.map(m=><option key={m} value={m}>{m}</option>)}</select></div></div>
-          <div><label style={lbl}>End Time</label><div style={{display:'flex',gap:'6px'}}><select value={form.eh} onChange={e=>set('eh',e.target.value)} style={{...inp,flex:1}}>{hrs.map(h=><option key={h} value={h}>{h}</option>)}</select><select value={form.em} onChange={e=>set('em',e.target.value)} style={{...inp,flex:1}}>{mins.map(m=><option key={m} value={m}>{m}</option>)}</select></div></div>
+          <div><label style={lbl}>End Time{form.date&&shiftTimes(form).overnight&&<span style={{marginLeft:'6px',color:'var(--accent)',textTransform:'none',letterSpacing:0,fontWeight:700}}>ends next day</span>}</label><div style={{display:'flex',gap:'6px'}}><select value={form.eh} onChange={e=>set('eh',e.target.value)} style={{...inp,flex:1}}>{hrs.map(h=><option key={h} value={h}>{h}</option>)}</select><select value={form.em} onChange={e=>set('em',e.target.value)} style={{...inp,flex:1}}>{mins.map(m=><option key={m} value={m}>{m}</option>)}</select></div></div>
         </div>
         <div><label style={lbl}>Role for this shift</label><select value={form.role} onChange={e=>set('role',e.target.value)} style={inp}>{['officer','corporal','sergeant','lieutenant'].map(r=><option key={r} value={r}>{ROLE_LABELS[r]||r}</option>)}</select></div>
         <div style={{display:'flex',alignItems:'center',gap:'12px',padding:'12px',background:'var(--bg-card)',borderRadius:'var(--radius-md)',border:'1px solid var(--border-subtle)'}}>
