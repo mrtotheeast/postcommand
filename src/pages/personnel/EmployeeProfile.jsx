@@ -13,6 +13,7 @@ import { useToast } from '../../components/ui/Toast'
 import { usePermission, usePermissions } from '../../hooks/usePermission'
 import { DOCUMENT_TYPES, MEDICAL_TYPE_HINT, documentTypeLabel, isMedicalType } from '../../config/documentTypes'
 import { BUCKETS, buildPath, uploadFile, SignedLink } from '../../lib/storageFiles'
+import UploadFormatNote from '../../components/ui/UploadFormatNote'
 
 function friendlyError(err) {
   const msg = err?.message || ''
@@ -838,6 +839,7 @@ function DocumentsTab({ emp, canEdit }) {
             <button onClick={()=>fileRef.current?.click()} disabled={uploading} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent)',color:'var(--text-inverse)',border:'none',borderRadius:'var(--radius-sm)',padding:'0 14px',height:'34px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,cursor:'pointer',opacity:uploading?0.6:1}}><Icon name="upload" size={13}/>{uploading?'UPLOADING...':'CHOOSE FILE'}</button>
             <button onClick={()=>setShowAdd(false)} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'transparent',color:'var(--text-secondary)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'0 12px',height:'34px',fontFamily:'var(--font-condensed)',fontSize:'12px',cursor:'pointer'}}>CANCEL</button>
           </div>
+          <UploadFormatNote />
         </div>
       )}
       {docs.length === 0 ? (

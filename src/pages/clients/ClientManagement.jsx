@@ -15,6 +15,7 @@ import { dbErrorMessage } from '../../lib/dbErrors'
 import ContractDrawer, { STATUS as SERVICE_STATUS, renewalFlag } from '../contracts/ContractDrawer'
 import { fmtDate as fmtContractDate } from '../contracts/ContractDialogs'
 import { blanksToNull, numberOrNull } from '../../lib/formValues'
+import UploadFormatNote from '../../components/ui/UploadFormatNote'
 
 const CONTRACT_STATUS = { active:{label:'Active',color:'var(--color-success)',bg:'var(--color-success-bg)'}, expired:{label:'Expired',color:'var(--color-danger)',bg:'var(--color-danger-bg)'}, pending:{label:'Pending',color:'var(--color-warning)',bg:'var(--color-warning-bg)'} }
 const CLIENT_STATUS = { active:{label:'Active',color:'var(--color-success)',bg:'var(--color-success-bg)'}, inactive:{label:'Inactive',color:'var(--text-muted)',bg:'var(--border)'}, suspended:{label:'Suspended',color:'var(--color-warning)',bg:'var(--color-warning-bg)'} }
@@ -447,6 +448,7 @@ export function ClientContracts({ client, companyId, role, canEdit, filesOnly = 
                 {form.file_url && <SignedLink bucket={BUCKETS.CLIENT_CONTRACTS} path={form.file_url} style={{fontSize:'12px',color:'var(--accent)',display:'inline-flex',alignItems:'center',gap:'4px',background:'transparent',border:'none',padding:0}}><Icon name="external-link" size={11}/>View</SignedLink>}
               </div>
               <input ref={fileRef} type="file" accept="application/pdf,.pdf,.doc,.docx" style={{display:'none'}} onChange={e=>{if(e.target.files[0])uploadContractFile(e.target.files[0]);e.target.value=''}}/>
+              <UploadFormatNote />
             </div>
           </div>
           <div style={{display:'flex',gap:'8px'}}>

@@ -11,6 +11,7 @@ import { DOCUMENT_TYPES, MEDICAL_TYPE_HINT } from '../../config/documentTypes'
 import { BUCKETS, buildPath, uploadFile, SignedLink, useSignedUrl } from '../../lib/storageFiles'
 import { dbErrorMessage } from '../../lib/dbErrors'
 import { EmployeeCombobox } from '../../components/ui/Combobox'
+import UploadFormatNote from '../../components/ui/UploadFormatNote'
 
 const DOC_TYPES = DOCUMENT_TYPES
 const REQUIRED_DOCS = ['guard_license', 'background_check', 'i9', 'w4']
@@ -1069,7 +1070,7 @@ function DocUploadModal({ companyId, profile, onClose, onSaved }) {
           <div><div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'5px'}}>Description</div><textarea style={{background:'var(--bg-input)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'9px 12px',fontSize:'13px',color:'var(--text-primary)',outline:'none',width:'100%',boxSizing:'border-box',fontFamily:'var(--font-body)',resize:'vertical',minHeight:'60px'}} value={form.description} onChange={e=>setForm(p=>({...p,description:e.target.value}))}/></div>
           <div><div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'5px'}}>Type</div><select style={{background:'var(--bg-input)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'9px 12px',fontSize:'13px',color:'var(--text-primary)',outline:'none',width:'100%',fontFamily:'var(--font-body)',cursor:'pointer'}} value={form.doc_type} onChange={e=>setForm(p=>({...p,doc_type:e.target.value}))}><option value="acknowledgment">Acknowledgment</option><option value="signature">Requires Signature</option><option value="informational">Informational</option></select></div>
           <label style={{display:'flex',alignItems:'center',gap:'10px',fontSize:'13px',color:'var(--text-primary)',cursor:'pointer'}}><input type="checkbox" checked={form.requires_signature} onChange={e=>setForm(p=>({...p,requires_signature:e.target.checked}))} style={{accentColor:'var(--accent)',width:'16px',height:'16px'}}/>Requires employee signature</label>
-          <div><div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'5px'}}>File (PDF, DOC...)</div><input type="file" accept=".pdf,.doc,.docx" onChange={e=>setFile(e.target.files?.[0]||null)} style={{fontSize:'13px',color:'var(--text-primary)'}}/></div>
+          <div><div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'5px'}}>File (PDF, DOC...)</div><input type="file" accept=".pdf,.doc,.docx" onChange={e=>setFile(e.target.files?.[0]||null)} style={{fontSize:'13px',color:'var(--text-primary)'}}/><UploadFormatNote /></div>
         </div>
         <div style={{display:'flex',gap:'10px',marginTop:'24px'}}>
           <button onClick={onClose} style={{flex:1,height:'44px',background:'transparent',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',color:'var(--text-secondary)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer'}}>CANCEL</button>
