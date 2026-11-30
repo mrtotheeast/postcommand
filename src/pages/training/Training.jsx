@@ -543,6 +543,7 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
   const [questions, setQuestions] = useState([])
   const [saving, setSaving]       = useState(false)
   const [aiTopic, setAiTopic]     = useState('')
+  const [aiDuration, setAiDuration] = useState(() => String(course?.duration_minutes || 30))
   const [aiGenerating, setAiGenerating] = useState(false)
   const [aiError, setAiError]     = useState(null)
   const [showAiPanel, setShowAiPanel] = useState(false)
@@ -550,21 +551,29 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
   const inputF = e => { e.target.style.borderColor='var(--border-focus)' }
   const inputB = e => { e.target.style.borderColor='var(--border)' }
 
+  // The generator accepts 5 to 240 minutes; check here instead of sending a value it refuses.
+  const aiMinutes = Number(aiDuration)
+  const aiDurationValid = String(aiDuration).trim() !== '' && Number.isFinite(aiMinutes) && aiMinutes >= 5 && aiMinutes <= 240
+
   async function generateWithAI() {
     if (!aiTopic.trim()) return
+    if (!aiDurationValid) { setAiError(null); return }
     setAiGenerating(true); setAiError(null)
     try {
       const { data, error } = await supabase.functions.invoke('generate-training', {
-        body: { topic: aiTopic.trim(), duration_minutes: parseInt(form.duration_minutes)||30 }
+        body: { topic: aiTopic.trim(), duration_minutes: Math.round(aiMinutes) }
       })
       if (error) throw error
-      if (data.error) throw new Error(data.error)
+      if (data?.error) throw new Error(data.error)
       setF('title', data.title)
       setF('description', data.description)
       setF('content', data.content)
+      setF('duration_minutes', String(Math.round(aiMinutes)))
       setShowAiPanel(false); setAiTopic('')
     } catch (e) {
-      setAiError(e.message)
+      // supabase-js puts the HTTP response on error.context for non-2xx replies.
+      const status = e?.context?.status
+      setAiError(status === 429 ? 'Too many requests, try again in an hour' : 'Could not generate course, try again.')
     }
     setAiGenerating(false)
   }
@@ -612,12 +621,14 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
               <Icon name="zap" size={12}/>Generate with AI
             </div>
             <div style={{ display:'flex', gap:'8px', marginBottom:'8px' }}>
-              <input style={{ ...s.inp, flex:1 }} value={aiTopic} onChange={e=>setAiTopic(e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="e.g. Use of Force Policy for Private Security Officers" onKeyDown={e=>e.key==='Enter'&&generateWithAI()}/>
-              <button style={{ ...s.saveBtn, height:'44px', padding:'0 18px', opacity:(!aiTopic.trim()||aiGenerating)?0.6:1 }} onClick={generateWithAI} disabled={!aiTopic.trim()||aiGenerating}>
+              <input style={{ ...s.inp, flex:1 }} value={aiTopic} maxLength={199} aria-label="Course topic" onChange={e=>setAiTopic(e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="e.g. Use of Force Policy for Private Security Officers" onKeyDown={e=>e.key==='Enter'&&generateWithAI()}/>
+              <input style={{ ...s.inp, width:'96px', flexShrink:0 }} type="number" min="5" max="240" step="1" inputMode="numeric" aria-label="Duration in minutes" title="Duration (minutes)" value={aiDuration} onChange={e=>setAiDuration(e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="min"/>
+              <button style={{ ...s.saveBtn, height:'44px', padding:'0 18px', opacity:(!aiTopic.trim()||!aiDurationValid||aiGenerating)?0.6:1 }} onClick={generateWithAI} disabled={!aiTopic.trim()||!aiDurationValid||aiGenerating}>
                 {aiGenerating ? <><Icon name="loader" size={14}/>WRITING...</> : <><Icon name="arrow-right" size={14}/>GENERATE</>}
               </button>
             </div>
-            {aiError && <div style={{ fontSize:'12px', color:'var(--color-danger)' }}>{aiError}</div>}
+            {!aiDurationValid && <div role="alert" style={{ fontSize:'12px', color:'var(--color-danger)', marginBottom:'4px' }}>Duration must be between 5 and 240 minutes</div>}
+            {aiError && <div role="alert" style={{ fontSize:'12px', color:'var(--color-danger)' }}>{aiError}</div>}
             <div style={{ fontSize:'11px', color:'var(--text-muted)' }}>Claude will generate title, description, and full course content. You can edit before saving.</div>
           </div>
         )}
