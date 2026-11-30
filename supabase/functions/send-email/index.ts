@@ -3,7 +3,7 @@
 // Request (unchanged): { type, to, data }. Response: { ok: true, id } or { error }.
 //
 // Who may send what:
-// - Every call needs a signed-in user (60 emails per hour per user), except one
+// - Every call needs a signed-in user (300 emails per hour per user), except one
 //   internal path: process-scheduled-invoices calls with the service-role key and
 //   may only send type 'invoice'.
 // - Branding always comes from the caller's company (body company_id is ignored).
@@ -114,7 +114,7 @@ Deno.serve(async (req) => {
     } else {
       caller = await requireCaller(req)
       companyId = caller.companyId
-      await rateLimit(caller, 'send-email', 60, 3600)
+      await rateLimit(caller, 'send-email', 300, 3600)   // schedule publishing sends one per employee
 
       if (type === 'enterprise_signup_alert') {
         const alertTo = Deno.env.get('PLATFORM_ALERT_EMAIL') || ''
