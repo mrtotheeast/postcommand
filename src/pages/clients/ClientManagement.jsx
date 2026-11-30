@@ -369,7 +369,7 @@ export function ClientContracts({ client, companyId, role, canEdit, filesOnly = 
   const [contracts,     setContracts]     = useState([])
   const [loading,       setLoading]       = useState(true)
   const [showNew,       setShowNew]       = useState(false)
-  const [form,          setForm]          = useState({ title:'', file_url:'', start_date:'', end_date:'', value:'', auto_renewal:false, status:'active' })
+  const [form,          setForm]          = useState({ title:'', file_url:'', start_date:'', end_date:'', value:'', status:'active' })
   const [saving,        setSaving]        = useState(false)
   const [uploadingFile, setUploadingFile] = useState(false)
   const fileRef = useRef(null)
@@ -406,7 +406,7 @@ export function ClientContracts({ client, companyId, role, canEdit, filesOnly = 
       const row = blanksToNull({ ...form, value:numberOrNull(form.value) }, ['start_date','end_date','file_url'])
       const { error } = await supabase.from('client_contract').insert({ client_id:client.id, company_id:companyId, ...row })
       if (error) throw error
-      setShowNew(false); setForm({title:'',file_url:'',start_date:'',end_date:'',value:'',auto_renewal:false,status:'active'})
+      setShowNew(false); setForm({title:'',file_url:'',start_date:'',end_date:'',value:'',status:'active'})
       const {data} = await supabase.from('client_contract').select('*').eq('client_id',client.id).eq('company_id',companyId).order('created_at',{ascending:false})
       setContracts(data||[])
       toast('Contract saved')
@@ -449,9 +449,6 @@ export function ClientContracts({ client, companyId, role, canEdit, filesOnly = 
               <input ref={fileRef} type="file" accept="application/pdf,.pdf,.doc,.docx" style={{display:'none'}} onChange={e=>{if(e.target.files[0])uploadContractFile(e.target.files[0]);e.target.value=''}}/>
             </div>
           </div>
-          <label style={{display:'flex',alignItems:'center',gap:'8px',fontSize:'13px',color:'var(--text-primary)',cursor:'pointer',marginBottom:'12px'}}>
-            <input type="checkbox" checked={form.auto_renewal} onChange={e=>setForm(p=>({...p,auto_renewal:e.target.checked}))} style={{accentColor:'var(--accent)',width:'16px',height:'16px'}}/>Auto-renewal
-          </label>
           <div style={{display:'flex',gap:'8px'}}>
             <button style={{...s.btn,height:'36px',fontSize:'12px',padding:'0 14px',opacity:(!form.title.trim()||saving)?0.6:1}} onClick={save} disabled={!form.title.trim()||saving}>{saving?'SAVING...':'SAVE'}</button>
             <button style={{...s.ghost,height:'36px',fontSize:'12px',padding:'0 12px'}} onClick={()=>setShowNew(false)}>CANCEL</button>
@@ -471,7 +468,6 @@ export function ClientContracts({ client, companyId, role, canEdit, filesOnly = 
                 {c.start_date && <span>Start: {c.start_date}</span>}
                 {c.end_date && <span>End: {c.end_date}</span>}
                 {c.value && <span style={{color:'var(--accent)',fontWeight:600}}>$ {Number(c.value).toLocaleString()}</span>}
-                {c.auto_renewal && <span style={{color:'var(--color-info)'}}>Auto-renew ✓</span>}
               </div>
               {c.file_url && <div style={{marginTop:'8px'}}><SignedLink bucket={BUCKETS.CLIENT_CONTRACTS} path={c.file_url} style={{fontSize:'12px',color:'var(--accent)',display:'inline-flex',alignItems:'center',gap:'4px',background:'transparent',border:'none',padding:0}}><Icon name="external-link" size={11}/>View Contract</SignedLink></div>}
             </div>
