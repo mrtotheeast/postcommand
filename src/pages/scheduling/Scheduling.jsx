@@ -5,7 +5,7 @@ import { withLoadTimeout } from '../../lib/withLoadTimeout'
 import { ROLE_LABELS, atLeast, outranks } from '../../config/roles'
 import { dbErrorMessage } from '../../lib/dbErrors'
 import Icon from '../../components/ui/Icon'
-import { emailSchedulePublished } from '../../lib/email'
+import { emailSchedulePublished, emailScheduleUpdated } from '../../lib/email'
 import { useToast } from '../../components/ui/Toast'
 import { EmployeeCombobox, SiteCombobox } from '../../components/ui/Combobox'
 
@@ -126,6 +126,32 @@ function getViewDates(baseDate, weeks) {
 function signInStatus(emp) {
   if (emp.invitation_status === 'accepted' || emp.has_app_access === true) return null
   return emp.invitation_status === 'sent' ? 'Invite pending' : 'Not invited'
+}
+
+// Push and email the shift's assignee about a published shift (updated=true after an
+// edit). Employees who have not signed in yet are skipped, as on publish.
+async function notifyShiftAssignee(companyId, shift, updated = false) {
+  if (!shift?.employee_id) return
+  const { data: emp } = await supabase.from('employee').select('first_name,email,invitation_status,has_app_access').eq('id', shift.employee_id).maybeSingle()
+  if (!emp || signInStatus(emp)) return
+  const day = new Date(shift.start_time).toLocaleDateString('en-US', { weekday:'long', month:'long', day:'numeric' })
+  supabase.functions.invoke('send-push', {
+    body: updated
+      ? { company_id: companyId, type: 'shift_updated', title: 'Shift Updated', body: `Your shift on ${day} was updated`, target_employee_id: shift.employee_id }
+      : { company_id: companyId, type: 'shift_published', title: 'New Shift Published', body: 'A shift has been assigned to you', target_employee_id: shift.employee_id },
+  }).catch(() => {})
+  if (emp.email) {
+    const args = { to: emp.email, firstName: emp.first_name, shiftCount: 1, period: day }
+    if (updated) emailScheduleUpdated(args); else emailSchedulePublished(args)
+  }
+}
+
+// Fields whose change is worth telling the assignee about.
+function shiftChangedForAssignee(before, after) {
+  const t = v => (v ? new Date(v).getTime() : null)
+  return before.employee_id !== after.employee_id || before.site_id !== after.site_id
+    || t(before.start_time) !== t(after.start_time) || t(before.end_time) !== t(after.end_time)
+    || (before.role || null) !== (after.role || null) || !!before.is_armed !== !!after.is_armed
 }
 
 export default function Scheduling() {
@@ -382,15 +408,7 @@ export default function Scheduling() {
               if (status === 'published') {
                 toast('Schedule published')
                 const shift = shifts.find(s => s.id === id)
-                // Skip notifications for employees who have not signed in yet.
-                const assignee = shift && employees.find(e => e.id === shift.employee_id)
-                if (shift && !(assignee && signInStatus(assignee))) {
-                  supabase.functions.invoke('send-push', {
-                    body: { company_id: profile.company_id, type: 'shift_published', title: 'New Shift Published', body: 'A shift has been assigned to you', target_employee_id: shift.employee_id }
-                  }).catch(() => {})
-                  const {data:emp} = await supabase.from('employee').select('first_name,email,invitation_status,has_app_access').eq('id',shift.employee_id).single()
-                  if (emp?.email && !signInStatus(emp)) emailSchedulePublished({ to:emp.email, firstName:emp.first_name, shiftCount:1, period:new Date(shift.start_time).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'}) })
-                }
+                if (shift) await notifyShiftAssignee(profile.company_id, shift)
               }
               setSelected(null); loadAll()
             } catch(e) {
@@ -868,6 +886,9 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
         const{data:updated,error:upErr}=await supabase.from('shift').update(changes).eq('id',editShift.id).eq('company_id',companyId).select('id')
         if(upErr) throw upErr
         if(!updated?.length) throw RANK_REJECTION
+        // A published shift that changed in a way the assignee cares about: tell them.
+        const after={...editShift,...changes}
+        if(editShift.status==='published'&&shiftChangedForAssignee(editShift,after)) notifyShiftAssignee(companyId,after,true).catch(()=>{})
         if(logOT&&otResult){
           try{
             await supabase.from('ot_override_log').insert({company_id:companyId,employee_id:form.employee_id,shift_id:editShift.id,week_start_date:otResult.weekStartDate,projected_hours:otResult.projectedHours,ot_threshold:otSettings.ot_weekly_hours,ot_hours:otResult.otHours,approved_by_employee_id:createdBy})

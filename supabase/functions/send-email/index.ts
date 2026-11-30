@@ -251,6 +251,15 @@ Deno.serve(async (req) => {
         break
       }
 
+      case 'schedule_updated': {
+        const period = plain(data.period || data.weekOf)
+        emailPayload = branded(period ? `Your shift was updated: ${period}` : 'Your shift was updated', `
+          ${h2('Shift updated')}
+          ${para(`Hi ${firstName}, a published shift${period ? ` on <strong>${esc(period)}</strong>` : ''} was updated. Please check your schedule for the new details.`)}
+          ${button(`${APP_ORIGIN}/scheduling`, 'View My Schedule', primaryColor)}`)
+        break
+      }
+
       case 'training_assigned': {
         emailPayload = branded(`New training assigned: ${plain(data.courseTitle) || 'Course'}`, `
           ${h2('New training assigned')}
