@@ -9,6 +9,7 @@ import PrivacyBanner from './components/ui/PrivacyBanner'
 import Login from './pages/auth/Login'
 import Register from './pages/auth/Register'
 import SetPassword from './pages/auth/SetPassword'
+import ResetPassword from './pages/auth/ResetPassword'
 import Dashboard from './pages/dashboard/Dashboard'
 import Personnel from './pages/personnel/Personnel'
 import Scheduling from './pages/scheduling/Scheduling'
@@ -159,6 +160,7 @@ export default function App() {
       <Route path="/reciprocity" element={<CCWMap />} />
       <Route path="/support"     element={<Support />} />
       <Route path="/auth/callback" element={<AuthCallback />} />
+      <Route path="/reset-password" element={<ResetPassword />} />
       <Route path="/login"         element={isAuthenticated ? <Navigate to={role === 'client' ? '/portal' : '/dashboard'} replace /> : <Login />} />
       <Route path="/register"      element={isAuthenticated ? <Navigate to="/dashboard" replace /> : <Register />} />
       <Route path="/set-password"  element={<PasswordSetupRoute><SetPassword /></PasswordSetupRoute>} />

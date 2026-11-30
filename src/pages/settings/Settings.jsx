@@ -894,7 +894,7 @@ function SecurityTab({ profile, companyId }) {
 
   async function sendReset() {
     setResetSent(false); setResetErr(null)
-    const { error } = await supabase.auth.resetPasswordForEmail(profile.email, { redirectTo:`${window.location.origin}/login` })
+    const { error } = await supabase.auth.resetPasswordForEmail(profile.email, { redirectTo:`${window.location.origin}/reset-password` })
     if (error) setResetErr(error.message)
     else setResetSent(true)
   }

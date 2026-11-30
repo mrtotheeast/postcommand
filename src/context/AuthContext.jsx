@@ -385,7 +385,8 @@ export function AuthProvider({ children }) {
     // A used or expired magic link lands with an error in the URL (hash or query).
     // Send the user to /login with a friendly message instead of the raw error.
     const urlParams = new URLSearchParams(`${window.location.search.slice(1)}&${window.location.hash.replace(/^#/, '')}`)
-    if (urlParams.get('error_code') === 'otp_expired') {
+    // /reset-password shows its own message for an expired recovery link.
+    if (urlParams.get('error_code') === 'otp_expired' && window.location.pathname !== '/reset-password') {
       sessionStorage.setItem('pc-login-notice', 'That link has already been used or has expired. Sign in below or ask your administrator to send a new invite.')
       window.location.replace('/login')
       return
