@@ -373,6 +373,7 @@ export function ClientContracts({ client, companyId, role, canEdit, filesOnly = 
   const [form,          setForm]          = useState({ title:'', file_url:'', start_date:'', end_date:'', value:'', status:'active' })
   const [saving,        setSaving]        = useState(false)
   const [uploadingFile, setUploadingFile] = useState(false)
+  const [savedMsg,      setSavedMsg]      = useState(null)
   const fileRef = useRef(null)
 
   // client-contracts at {company}/{client}/{uuid}-{name}; file_url stores the PATH and
@@ -405,12 +406,16 @@ export function ClientContracts({ client, companyId, role, canEdit, filesOnly = 
     try {
       // Empty date, number and file fields must go to the database as null, not ''.
       const row = blanksToNull({ ...form, value:numberOrNull(form.value) }, ['start_date','end_date','file_url'])
-      const { error } = await supabase.from('client_contract').insert({ client_id:client.id, company_id:companyId, ...row })
+      const { data: saved, error } = await supabase.from('client_contract').insert({ client_id:client.id, company_id:companyId, ...row }).select().single()
       if (error) throw error
       setShowNew(false); setForm({title:'',file_url:'',start_date:'',end_date:'',value:'',status:'active'})
-      const {data} = await supabase.from('client_contract').select('*').eq('client_id',client.id).eq('company_id',companyId).order('created_at',{ascending:false})
-      setContracts(data||[])
+      // Show the new contract right away, then refresh the list from the database.
+      if (saved) setContracts(prev => [saved, ...prev.filter(c => c.id !== saved.id)])
       toast('Contract saved')
+      setSavedMsg(`"${saved?.title || form.title.trim()}" was saved.`)
+      setTimeout(() => setSavedMsg(null), 4000)
+      const {data} = await supabase.from('client_contract').select('*').eq('client_id',client.id).eq('company_id',companyId).order('created_at',{ascending:false})
+      if (data) setContracts(data)
     } catch(e) {
       toast(dbErrorMessage(e, { fallback:'The contract could not be saved.' }), 'error')
     } finally {
@@ -429,6 +434,7 @@ export function ClientContracts({ client, companyId, role, canEdit, filesOnly = 
       <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:'10px'}}>
         <div style={{fontSize:'10px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1.5px',fontFamily:'var(--font-condensed)'}}>Uploaded Documents ({contracts.length})</div>
       </div>
+      {savedMsg && <div role="status" style={{display:'flex',alignItems:'center',gap:'6px',fontSize:'12px',color:'var(--color-success)',marginBottom:'10px'}}><Icon name="check-circle" size={13}/>{savedMsg}</div>}
       {!canEdit ? null : !showNew ? (
         <button style={{...s.btn,marginBottom:'14px',height:'36px',fontSize:'12px',padding:'0 14px'}} onClick={()=>setShowNew(true)}><Icon name="upload" size={13}/>UPLOAD DOCUMENT</button>
       ) : (
