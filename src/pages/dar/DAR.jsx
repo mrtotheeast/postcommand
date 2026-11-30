@@ -6,6 +6,7 @@ import { atLeast } from '../../config/roles'
 import Icon from '../../components/ui/Icon'
 import { useToast } from '../../components/ui/Toast'
 import { SiteCombobox } from '../../components/ui/Combobox'
+import { usePermission } from '../../hooks/usePermission'
 
 const STEP_LABELS = ['Basic Info', 'AI Summary', 'Add. Notes', 'Review & Send']
 
@@ -258,6 +259,10 @@ export default function DAR() {
 // ── DAR Form (multi-step wizard) ─────────────────────────────────────────────
 
 function DarForm({ profile, sites, toast, onBack }) {
+  // Sending runs generate-dar-pdf and send-dar, which need dar.approve and refuse
+  // client logins, so clients (and anyone without dar.approve) only save drafts.
+  const canApproveDar = usePermission('dar.approve')
+  const canSend = profile?.role !== 'client' && canApproveDar
   const [step, setStep]         = useState(0)
   const [form, setForm]         = useState({ ...EMPTY_FORM })
   const [employees, setEmployees] = useState([])
@@ -681,12 +686,12 @@ Respond ONLY with valid JSON in this format:
             >
               {saving ? 'SAVING...' : 'SAVE DRAFT'}
             </button>
-            <button onClick={sendDAR} disabled={sending || saving}
+            {canSend && <button onClick={sendDAR} disabled={sending || saving}
               style={{ display:'flex', alignItems:'center', gap:'8px', background:'var(--accent)', color:'var(--text-inverse)', border:'none', borderRadius:'var(--radius-md)', padding:'0 24px', height:'44px', fontFamily:'var(--font-condensed)', fontSize:'14px', fontWeight:700, letterSpacing:'1px', cursor:sending?'wait':'pointer', opacity:sending?0.7:1 }}
             >
               <Icon name="send" size={15} />
               {sending ? 'SENDING...' : 'SEND DAR'}
-            </button>
+            </button>}
           </div>
         </>
       )}
