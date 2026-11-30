@@ -8,6 +8,7 @@ import { useToast } from '../../components/ui/Toast'
 import { INVOICE_STATUSES } from '../../lib/constants'
 import { usePermission } from '../../hooks/usePermission'
 import { SiteCombobox } from '../../components/ui/Combobox'
+import { blankToNull } from '../../lib/formValues'
 
 const STATUS = {
   draft:       { label:'Draft',       bg:'var(--border)',              color:'var(--text-muted)' },
@@ -446,10 +447,11 @@ function InvoiceFormModal({ invoices, mode, invoice, companyId, onClose, onSaved
 
   async function save() {
     if (!form.client_name.trim()) return
+    if (!blankToNull(form.issue_date)) { setError('Issue date is required.'); return }
     setSaving(true); setError(null)
     let ok = false
     try {
-      const payload = { company_id:companyId, invoice_number:form.invoice_number, client_id:invoice?.client_id||selectedClientId||null, client_email:form.client_email.trim()||null, client_address:form.client_address.trim()||null, issue_date:form.issue_date, due_date:form.due_date||null, tax:taxAmount, subtotal, total, notes:form.notes.trim()||null, status: invoice?.status || 'draft' }
+      const payload = { company_id:companyId, invoice_number:form.invoice_number, client_id:invoice?.client_id||selectedClientId||null, client_email:form.client_email.trim()||null, client_address:form.client_address.trim()||null, issue_date:blankToNull(form.issue_date), due_date:blankToNull(form.due_date), tax:taxAmount, subtotal, total, notes:form.notes.trim()||null, status: invoice?.status || 'draft' }
       let invId = invoice?.id
       if (invoice?.id) {
         const { error: updErr } = await supabase.from('invoice').update(payload).eq('id', invoice.id).eq('company_id', companyId)

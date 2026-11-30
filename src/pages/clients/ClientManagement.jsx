@@ -14,6 +14,7 @@ import TaxExemptionFields, { TaxExemptionSummary, useCompanyJurisdictions, loadE
 import { dbErrorMessage } from '../../lib/dbErrors'
 import ContractDrawer, { STATUS as SERVICE_STATUS, renewalFlag } from '../contracts/ContractDrawer'
 import { fmtDate as fmtContractDate } from '../contracts/ContractDialogs'
+import { blanksToNull, numberOrNull } from '../../lib/formValues'
 
 const CONTRACT_STATUS = { active:{label:'Active',color:'var(--color-success)',bg:'var(--color-success-bg)'}, expired:{label:'Expired',color:'var(--color-danger)',bg:'var(--color-danger-bg)'}, pending:{label:'Pending',color:'var(--color-warning)',bg:'var(--color-warning-bg)'} }
 const CLIENT_STATUS = { active:{label:'Active',color:'var(--color-success)',bg:'var(--color-success-bg)'}, inactive:{label:'Inactive',color:'var(--text-muted)',bg:'var(--border)'}, suspended:{label:'Suspended',color:'var(--color-warning)',bg:'var(--color-warning-bg)'} }
@@ -401,7 +402,9 @@ export function ClientContracts({ client, companyId, role, canEdit, filesOnly = 
     if (!form.title.trim()) return
     setSaving(true)
     try {
-      const { error } = await supabase.from('client_contract').insert({ client_id:client.id, company_id:companyId, ...form, value:Number(form.value)||null })
+      // Empty date, number and file fields must go to the database as null, not ''.
+      const row = blanksToNull({ ...form, value:numberOrNull(form.value) }, ['start_date','end_date','file_url'])
+      const { error } = await supabase.from('client_contract').insert({ client_id:client.id, company_id:companyId, ...row })
       if (error) throw error
       setShowNew(false); setForm({title:'',file_url:'',start_date:'',end_date:'',value:'',auto_renewal:false,status:'active'})
       const {data} = await supabase.from('client_contract').select('*').eq('client_id',client.id).eq('company_id',companyId).order('created_at',{ascending:false})
