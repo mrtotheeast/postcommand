@@ -394,11 +394,12 @@ export default function ContractSettingsTab() {
 }
 
 // Upload and open client contract files (bucket client-contracts, path
-// {company}/{client}/{uuid}-{name}, opened through signed links). Upload is limited
-// to contract roles with contracts.view; there is no separate contract-edit key yet.
+// {company}/{client}/{uuid}-{name}, opened through signed links).
+// contracts.view: see and open files. contracts.edit (plus a contract role): upload.
 function ClientContractFilesSection({ companyId, role }) {
   const canViewContracts = usePermission('contracts.view')
-  const canUpload = CONTRACT_ROLES.includes(role) && canViewContracts
+  const canEditContracts = usePermission('contracts.edit')
+  const canUpload = CONTRACT_ROLES.includes(role) && canEditContracts
   const [clients, setClients] = useState([])
   const [clientId, setClientId] = useState('')
   useEffect(() => {
