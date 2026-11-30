@@ -7,6 +7,9 @@ import { scopeToOwnEmployee } from '../../lib/scoping'
 import Icon from '../../components/ui/Icon'
 import { emailTrainingAssigned } from '../../lib/email'
 import { EmployeeCombobox } from '../../components/ui/Combobox'
+import { usePermissions } from '../../hooks/usePermission'
+import { emptySlide, moveSlide, removeSlide, slidesForSave, slidesFromLegacy, slidesFromAi, progressPercent, resumeIndex, needsReview } from '../../lib/trainingSlides'
+import { loadSlides, saveCourseWithSlides, assignTraining, startAssignment, saveProgress, finishAssignment } from '../../lib/trainingData'
 
 const COURSE_STATUS  = { draft:'Draft', active:'Active', archived:'Archived' }
 const ASSIGN_STATUS  = { pending:'Pending', in_progress:'In Progress', completed:'Completed', overdue:'Overdue' }
@@ -69,6 +72,11 @@ export default function Training() {
   const isMobile = window.innerWidth < 640
   const { incrementBadge, clearBadge } = useNotifications()
   const isAdmin = atLeast(profile?.role, 'sergeant')
+  // Course editing needs training.manage; assigning needs employees.edit (the
+  // training_assignment insert policy). The database enforces both.
+  const { can } = usePermissions(['training.manage', 'employees.edit'])
+  const canManage = can['training.manage']
+  const canAssign = can['employees.edit']
   const [tab, setTab]               = useState(isAdmin ? 'library' : 'my')
   const [employee, setEmployee]     = useState(null)
   const [courses, setCourses]       = useState([])
@@ -80,6 +88,7 @@ export default function Training() {
   const [editing, setEditing]       = useState(null)
   const [viewing, setViewing]       = useState(null)
   const [assigning, setAssigning]   = useState(null)
+  const [taking, setTaking]         = useState(null)   // assignment open in the course viewer
   const [search, setSearch]         = useState('')
 
   useEffect(() => {
@@ -156,7 +165,7 @@ export default function Training() {
   const myAssignments = useMemo(() => {
     if (!employee) return []
     return assignments.filter(a => a.employee_id === employee.id)
-      .map(a => ({ ...a, course: courses.find(c => c.id === a.course_id) }))
+      .map(a => ({ ...a, course: courses.find(c => c.id === a.training_id) }))
       .filter(a => a.course)
   }, [assignments, employee, courses])
 
@@ -164,7 +173,7 @@ export default function Training() {
   const courseStats = useMemo(() => {
     const m = {}
     for (const c of courses) {
-      const ca = assignments.filter(a => a.course_id === c.id)
+      const ca = assignments.filter(a => a.training_id === c.id)
       m[c.id] = { total: ca.length, completed: ca.filter(a => a.status === 'completed').length, pending: ca.filter(a => a.status === 'pending' || a.status === 'in_progress').length }
     }
     return m
@@ -227,7 +236,7 @@ export default function Training() {
               onFocus={e => e.target.style.borderColor='var(--border-focus)'}
               onBlur={e => e.target.style.borderColor='var(--border)'}
             />
-            <button style={s.addBtn} onClick={() => setEditing('new')}><Icon name="plus" size={15} />NEW COURSE</button>
+            {canManage && <button style={s.addBtn} onClick={() => setEditing('new')}><Icon name="plus" size={15} />NEW COURSE</button>}
           </div>
           <div style={s.grid}>
             {filteredCourses.map(course => {
@@ -254,10 +263,11 @@ export default function Training() {
                       <div style={{ ...s.progressFill, width:`${pct}%` }} />
                     </div>
                   )}
-                  <button style={{ ...s.addBtn, background:'transparent', color:'var(--accent)', border:'1px dashed var(--accent-border)', height:'34px', fontSize:'11px', padding:'0 12px', marginTop:'4px', alignSelf:'flex-start' }}
+                  {needsReview(course) && <div style={{ fontSize:'11px', fontWeight:700, color:'var(--color-warning)' }}>AI-drafted, review before use</div>}
+                  {canAssign && <button style={{ ...s.addBtn, background:'transparent', color:'var(--accent)', border:'1px dashed var(--accent-border)', height:'34px', fontSize:'11px', padding:'0 12px', marginTop:'4px', alignSelf:'flex-start' }}
                     onClick={e => { e.stopPropagation(); setAssigning(course) }}>
                     <Icon name="user-plus" size={12} />ASSIGN
-                  </button>
+                  </button>}
                 </div>
               )
             })}
@@ -270,7 +280,7 @@ export default function Training() {
 
       {/* ── Assignments ── */}
       {tab === 'assignments' && (
-        <AssignmentsTab assignments={assignments} courses={courses} empMap={empMap} companyId={profile.company_id} onRefresh={load} />
+        <AssignmentsTab assignments={assignments} courses={courses} empMap={empMap} employee={employee} onOpen={setTaking} />
       )}
 
       {tab === 'badges' && <BadgesTab companyId={profile?.company_id} employees={employees} employee={employee} />}
@@ -283,27 +293,23 @@ export default function Training() {
 
       {/* ── My Training ── */}
       {tab === 'my' && (
-        <MyTrainingTab assignments={myAssignments} employee={employee} companyId={profile.company_id} onRefresh={load} />
+        <MyTrainingTab assignments={myAssignments} onOpen={setTaking} />
       )}
 
       {editing && <CourseFormModal course={editing==='new'?null:editing} companyId={profile.company_id} employeeId={employee?.id} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load() }} />}
-      {viewing && <CourseDetailPanel course={viewing} stats={courseStats[viewing.id]} assignments={assignments.filter(a=>a.course_id===viewing.id)} empMap={empMap} onClose={() => setViewing(null)} onEdit={() => { setEditing(viewing); setViewing(null) }} onDelete={deleteCourse} onAssign={() => { setAssigning(viewing); setViewing(null) }} />}
-      {assigning && <AssignModal course={assigning} employees={employees} assignments={assignments} companyId={profile.company_id} onClose={() => setAssigning(null)} onSaved={() => { setAssigning(null); load() }} />}
+      {viewing && <CourseDetailPanel course={viewing} stats={courseStats[viewing.id]} assignments={assignments.filter(a=>a.training_id===viewing.id)} empMap={empMap} canManage={canManage} canAssign={canAssign} onClose={() => setViewing(null)} onEdit={() => { setEditing(viewing); setViewing(null) }} onDelete={deleteCourse} onAssign={() => { setAssigning(viewing); setViewing(null) }} />}
+      {assigning && <AssignModal course={assigning} employees={employees} assignments={assignments} companyId={profile.company_id} assignedBy={employee?.id} onClose={() => setAssigning(null)} onSaved={() => { setAssigning(null); load() }} />}
+      {taking && <CourseViewer assignment={taking} onClose={() => { setTaking(null); load() }} />}
     </div>
   )
 }
 
 // ── Assignments Tab ───────────────────────────────────────────────────────────
 
-function AssignmentsTab({ assignments, courses, empMap, companyId, onRefresh }) {
+function AssignmentsTab({ assignments, courses, empMap, employee, onOpen }) {
   const [filterStatus, setFilterStatus] = useState('all')
   const courseMap = Object.fromEntries(courses.map(c=>[c.id,c]))
   const visible = assignments.filter(a => filterStatus==='all'||a.status===filterStatus)
-
-  async function markComplete(id) {
-    await supabase.from('training_assignment').update({ status:'completed', completed_at:new Date().toISOString() }).eq('id',id).eq('company_id',companyId)
-    onRefresh()
-  }
 
   return (
     <>
@@ -318,19 +324,20 @@ function AssignmentsTab({ assignments, courses, empMap, companyId, onRefresh }) 
           <div style={{ padding:'40px', textAlign:'center', color:'var(--text-muted)' }}>No assignments found.</div>
         ) : visible.map((a,i) => {
           const emp    = empMap[a.employee_id]
-          const course = courseMap[a.course_id]
+          const course = courseMap[a.training_id]
           const meta   = assignStatusMeta(a.status)
+          const mine   = employee && a.employee_id === employee.id
+          const pct    = a.status === 'completed' ? 100 : (a.progress_percentage || 0)
           return (
             <div key={a.id} style={{ ...s.aRow, borderBottom: i<visible.length-1?'1px solid var(--border)':'none' }}>
               <div style={{ flex:1, minWidth:0 }}>
                 <div style={s.aName}>{course?.title ?? 'Unknown Course'}</div>
-                <div style={s.aMeta}>{emp ? `${emp.first_name} ${emp.last_name}` : '—'} · {ROLE_LABELS[emp?.role]??'—'}{a.due_date ? ` · Due ${new Date(a.due_date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'})}` : ''}</div>
+                <div style={s.aMeta}>{emp ? `${emp.first_name} ${emp.last_name}` : '—'} · {ROLE_LABELS[emp?.role]??'—'}{a.due_date ? ` · Due ${new Date(a.due_date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'})}` : ''}{a.status !== 'completed' && pct > 0 ? ` · ${pct}%` : ''}</div>
               </div>
               <span style={{ ...s.pill, background:meta.bg, color:meta.color }}>{meta.label}</span>
-              {a.status !== 'completed' && (
-                <button style={{ display:'inline-flex', alignItems:'center', gap:'6px', background:'var(--color-success-bg)', color:'var(--color-success)', border:'1px solid rgba(58,170,106,0.3)', borderRadius:'var(--radius-sm)', padding:'0 12px', height:'34px', fontFamily:'var(--font-condensed)', fontSize:'11px', letterSpacing:'1px', cursor:'pointer' }}
-                  onClick={() => markComplete(a.id)}>
-                  <Icon name="check" size={12} />COMPLETE
+              {mine && course && a.status !== 'completed' && (
+                <button style={{ ...s.addBtn, height:'34px', fontSize:'11px', padding:'0 12px' }} onClick={() => onOpen({ ...a, course })}>
+                  <Icon name="book-open" size={12} />{a.status === 'in_progress' ? 'CONTINUE' : 'START'}
                 </button>
               )}
             </div>
@@ -343,22 +350,7 @@ function AssignmentsTab({ assignments, courses, empMap, companyId, onRefresh }) 
 
 // ── My Training Tab ───────────────────────────────────────────────────────────
 
-function MyTrainingTab({ assignments, employee, companyId, onRefresh }) {
-  const [reading, setReading] = useState(null)
-
-  async function startOrComplete(assignment) {
-    if (assignment.status === 'pending') {
-      await supabase.from('training_assignment').update({ status:'in_progress' }).eq('id', assignment.id).eq('company_id', companyId)
-      onRefresh()
-    }
-    setReading(assignment)
-  }
-
-  async function markComplete(id) {
-    await supabase.from('training_assignment').update({ status:'completed', completed_at:new Date().toISOString() }).eq('id', id).eq('company_id', companyId)
-    setReading(null); onRefresh()
-  }
-
+function MyTrainingTab({ assignments, onOpen }) {
   if (assignments.length === 0) {
     return (
       <div style={{ background:'var(--bg-card)', border:'1px solid var(--border-subtle)', borderRadius:'var(--radius-md)', padding:'48px', textAlign:'center' }}>
@@ -370,167 +362,167 @@ function MyTrainingTab({ assignments, employee, companyId, onRefresh }) {
   }
 
   return (
-    <>
-      <div style={s.grid}>
-        {assignments.map(a => {
-          const meta = assignStatusMeta(a.status)
-          const isDone = a.status === 'completed'
-          return (
-            <div key={a.id} className="course-card" style={{ ...s.courseCard, opacity: isDone ? 0.7 : 1 }} onClick={() => !isDone && startOrComplete(a)}>
-              <div style={{ display:'flex', alignItems:'flex-start', justifyContent:'space-between' }}>
-                <div style={{ width:'38px', height:'38px', borderRadius:'var(--radius-sm)', background: isDone ? 'var(--color-success-bg)' : 'var(--accent-bg)', border:`1px solid ${isDone?'rgba(58,170,106,0.3)':'var(--accent-border)'}`, display:'flex', alignItems:'center', justifyContent:'center' }}>
-                  <Icon name={isDone?'check-circle':'book-open'} size={18} color={isDone?'var(--color-success)':'var(--accent)'} />
-                </div>
-                <span style={{ ...s.pill, background:meta.bg, color:meta.color }}>{meta.label}</span>
+    <div style={s.grid}>
+      {assignments.map(a => {
+        const meta = assignStatusMeta(a.status)
+        const isDone = a.status === 'completed'
+        const pct = isDone ? 100 : (a.progress_percentage || 0)
+        return (
+          <div key={a.id} className="course-card" style={{ ...s.courseCard, opacity: isDone ? 0.75 : 1 }} onClick={() => onOpen(a)}>
+            <div style={{ display:'flex', alignItems:'flex-start', justifyContent:'space-between' }}>
+              <div style={{ width:'38px', height:'38px', borderRadius:'var(--radius-sm)', background: isDone ? 'var(--color-success-bg)' : 'var(--accent-bg)', border:`1px solid ${isDone?'rgba(58,170,106,0.3)':'var(--accent-border)'}`, display:'flex', alignItems:'center', justifyContent:'center' }}>
+                <Icon name={isDone?'check-circle':'book-open'} size={18} color={isDone?'var(--color-success)':'var(--accent)'} />
               </div>
-              <div style={s.courseTitle}>{a.course?.title}</div>
-              {a.course?.description && <div style={s.courseDesc}>{a.course.description.slice(0,100)}</div>}
-              <div style={{ fontSize:'11px', color:'var(--text-muted)', display:'flex', gap:'12px' }}>
-                {a.course?.duration_minutes && <span><Icon name="clock" size={11} /> {a.course.duration_minutes} min</span>}
-                {a.due_date && <span>Due {new Date(a.due_date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'})}</span>}
-              </div>
-              {isDone
-                ? <div style={{ fontSize:'12px', color:'var(--color-success)' }}>Completed {new Date(a.completed_at).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}</div>
-                : <div style={{ ...s.addBtn, justifyContent:'center', height:'36px', fontSize:'12px', padding:'0 14px', background: a.status==='in_progress'?'var(--color-info)':'var(--accent)' }}>
-                    {a.status==='in_progress' ? 'CONTINUE' : 'START'}
-                  </div>
-              }
+              <span style={{ ...s.pill, background:meta.bg, color:meta.color }}>{meta.label}</span>
             </div>
-          )
-        })}
-      </div>
-
-      {reading && (
-        <CourseReadModal assignment={reading} onClose={() => setReading(null)} onComplete={() => markComplete(reading.id)} />
-      )}
-    </>
+            <div style={s.courseTitle}>{a.course?.title}</div>
+            {a.course?.description && <div style={s.courseDesc}>{a.course.description.slice(0,100)}</div>}
+            <div style={{ fontSize:'11px', color:'var(--text-muted)', display:'flex', gap:'12px' }}>
+              {a.course?.duration_minutes && <span><Icon name="clock" size={11} /> {a.course.duration_minutes} min</span>}
+              {a.due_date && <span>Due {new Date(a.due_date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'})}</span>}
+            </div>
+            {!isDone && pct > 0 && <div style={s.progressBar} aria-label={`${pct}% complete`}><div style={{ ...s.progressFill, width:`${pct}%` }} /></div>}
+            {isDone
+              ? <div style={{ fontSize:'12px', color:'var(--color-success)' }}>Completed{a.completion_date ? ` ${new Date(a.completion_date).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}` : ''} · Review</div>
+              : <div style={{ ...s.addBtn, justifyContent:'center', height:'36px', fontSize:'12px', padding:'0 14px', background: a.status==='in_progress'?'var(--color-info)':'var(--accent)' }}>
+                  {a.status==='in_progress' ? 'CONTINUE' : 'START'}
+                </div>
+            }
+          </div>
+        )
+      })}
+    </div>
   )
 }
 
-// ── Course Read Modal ────────────────────────────────────────────────────────
+// ── Course Viewer (full screen) ───────────────────────────────────────────────
 
-function CourseReadModal({ assignment, onClose, onComplete }) {
+// Slide body: plain text; lines starting with "- " are bullet points.
+function SlideBody({ text }) {
+  const blocks = []
+  let list = null
+  for (const line of String(text || '').split('\n')) {
+    if (line.startsWith('- ')) { if (!list) { list = []; blocks.push({ list }) } list.push(line.slice(2)) }
+    else { list = null; if (line.trim()) blocks.push({ p: line }) }
+  }
+  return (
+    <div style={{ fontSize:'17px', lineHeight:1.7, color:'var(--text-primary)' }}>
+      {blocks.map((b, i) => b.list
+        ? <ul key={i} style={{ margin:'0 0 14px', paddingLeft:'22px' }}>{b.list.map((li, j) => <li key={j} style={{ marginBottom:'6px' }}>{li}</li>)}</ul>
+        : <p key={i} style={{ margin:'0 0 14px' }}>{b.p}</p>)}
+    </div>
+  )
+}
+
+function CourseViewer({ assignment, onClose }) {
   const course = assignment.course
-  const isDone = assignment.status === 'completed'
-  const [questions, setQuestions] = useState([])
-  const [phase, setPhase] = useState('read') // read | quiz | result | cert
-  const [answers, setAnswers] = useState({})
-  const [score, setScore] = useState(null)
-  const PASS = 70
+  const [slides, setSlides] = useState(null)       // null while loading
+  const [index, setIndex] = useState(0)
+  const [status, setStatus] = useState(assignment.status)
+  const [error, setError] = useState(null)
+  const [finishing, setFinishing] = useState(false)
+  const savedPct = useRef(assignment.progress_percentage || 0)
+  const isDone = status === 'completed'
 
   useEffect(() => {
-    if (course?.id) supabase.from('training_quiz_question').select('*').eq('course_id', course.id).order('order_index').then(({data})=>setQuestions(data||[]))
-  }, [course?.id])
+    let cancelled = false
+    loadSlides(course.id)
+      .then(rows => {
+        if (cancelled) return
+        // Legacy course with content but no slides: one scrollable page.
+        const list = rows.length ? rows : slidesFromLegacy(course)
+        setSlides(list)
+        setIndex(assignment.status === 'completed' ? 0 : resumeIndex(assignment.progress_percentage, list.length))
+      })
+      .catch(e => { if (!cancelled) { setError(e.message); setSlides([]) } })
+    if (assignment.status !== 'completed') {
+      startAssignment(assignment)
+        .then(() => { if (!cancelled) setStatus('in_progress') })
+        .catch(e => { if (!cancelled) setError(e.message) })
+    }
+    return () => { cancelled = true }
+  }, [assignment, course])
 
-  function submitQuiz() {
-    let correct = 0
-    questions.forEach((q,i) => { if (answers[i] === q.correct_answer_index) correct++ })
-    const pct = questions.length > 0 ? Math.round((correct/questions.length)*100) : 100
-    setScore(pct)
-    setPhase(pct >= PASS ? 'cert' : 'result')
+  const total = slides?.length || 0
+  const slide = slides?.[index]
+  const isLast = total > 0 && index === total - 1
+
+  function goTo(i) {
+    if (!total) return
+    const next = Math.min(Math.max(i, 0), total - 1)
+    setIndex(next)
+    if (isDone) return
+    const pct = progressPercent(next, total)
+    if (pct > savedPct.current && pct < 100) {
+      savedPct.current = pct
+      saveProgress(assignment.id, pct).catch(e => setError(e.message))
+    }
   }
 
-  function printCert() {
-    const w = window.open('', '_blank', 'width=800,height=600')
-    const now = new Date().toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'})
-    w.document.write(`<!DOCTYPE html><html><head><title>Certificate</title>
-    <style>*{margin:0;padding:0;box-sizing:border-box}body{font-family:'Georgia',serif;background:#fff;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:40px}
-    .cert{border:12px double #c8a84b;padding:60px 80px;text-align:center;max-width:700px;width:100%}
-    h1{font-size:42px;color:#0d1f35;letter-spacing:4px;margin-bottom:8px;font-family:'Georgia',serif}
-    .sub{font-size:14px;color:#888;letter-spacing:2px;text-transform:uppercase;margin-bottom:40px}
-    .to{font-size:16px;color:#555;margin-bottom:8px}
-    .name{font-size:32px;color:#0d1f35;border-bottom:2px solid #c8a84b;padding-bottom:12px;margin-bottom:24px}
-    .body{font-size:15px;color:#444;line-height:1.8;margin-bottom:32px}
-    .course{font-size:22px;font-weight:bold;color:#0d1f35;margin:12px 0}
-    .date{font-size:13px;color:#888;margin-top:32px}.score{font-size:14px;color:#c8a84b;margin-top:8px;font-weight:bold}
-    </style></head><body><div class="cert">
-    <h1>POSTCOMMAND</h1><div class="sub">Certificate of Completion</div>
-    <div class="to">This certifies that</div>
-    <div class="name">${assignment.employee_name||'Officer'}</div>
-    <div class="body">has successfully completed the training course</div>
-    <div class="course">${course?.title}</div>
-    ${score !== null ? `<div class="score">Score: ${score}%</div>` : ''}
-    <div class="date">Issued ${now}</div>
-    </div></body></html>`)
-    w.document.close(); w.print()
+  async function finish() {
+    // QUIZ GATE: when the quiz stage is added, require a passing quiz result here
+    // before finishAssignment() marks the training completed.
+    setFinishing(true); setError(null)
+    try {
+      await finishAssignment(assignment.id)
+      setStatus('completed')
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setFinishing(false)
+    }
   }
+
+  useEffect(() => {
+    function onKey(e) {
+      if (e.key === 'Escape') onClose()
+      else if (e.key === 'ArrowRight') goTo(index + 1)
+      else if (e.key === 'ArrowLeft') goTo(index - 1)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  const pct = isDone ? 100 : progressPercent(index, total)
+  const navBtn = { ...s.ghostBtn, height:'46px', minWidth:'110px', justifyContent:'center' }
 
   return (
-    <div style={s.overlay} onClick={e => { if (e.target===e.currentTarget) onClose() }}>
-      <div style={{ ...s.modal, maxWidth:'720px' }}>
-        <div style={s.mHead}>
-          <div>
-            <div style={s.mTitle}>{phase==='cert'?'CERTIFICATE':'READ COURSE'}</div>
-            <div style={{ fontSize:'12px', color:'var(--text-muted)', marginTop:'3px' }}>{course?.title}</div>
-          </div>
-          <button style={s.closeBtn} onClick={onClose}><Icon name="x" size={18} /></button>
+    <div role="dialog" aria-modal="true" aria-label={course?.title || 'Course'} style={{ position:'fixed', inset:0, zIndex:600, background:'var(--bg-base, #0b0d12)', display:'flex', flexDirection:'column' }}>
+      <div style={{ display:'flex', alignItems:'center', gap:'12px', padding:'14px 20px', borderBottom:'1px solid var(--border)', background:'var(--bg-card)' }}>
+        <div style={{ flex:1, minWidth:0 }}>
+          <div style={{ fontFamily:'var(--font-display)', fontSize:'18px', letterSpacing:'1.5px', color:'var(--text-primary)', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>{course?.title}</div>
+          <div style={{ fontSize:'12px', color:'var(--text-muted)' }}>{total > 0 ? `Slide ${index + 1} of ${total}` : 'Loading...'}{isDone ? ' · Completed' : ''}</div>
         </div>
+        <button style={s.closeBtn} onClick={onClose} aria-label="Close course"><Icon name="x" size={20} /></button>
+      </div>
+      <div style={{ height:'6px', background:'var(--border)' }} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+        <div style={{ height:'100%', width:`${pct}%`, background: isDone ? 'var(--color-success)' : 'var(--accent)', transition:'width 200ms ease' }} />
+      </div>
 
-        {phase === 'read' && (
-          <>
-            <div style={{ fontSize:'14px', color:'var(--text-secondary)', lineHeight:1.8, whiteSpace:'pre-wrap', maxHeight:'50vh', overflowY:'auto', padding:'16px', background:'var(--bg-surface)', borderRadius:'var(--radius-sm)', marginBottom:'20px' }}>
-              {course?.content || 'No content has been added to this course yet.'}
-            </div>
-            {!isDone && (
-              <div style={{ display:'flex', gap:'10px' }}>
-                {questions.length > 0 ? (
-                  <button style={s.saveBtn} onClick={()=>setPhase('quiz')}><Icon name="help-circle" size={15}/>TAKE QUIZ ({questions.length} questions)</button>
-                ) : (
-                  <button style={s.saveBtn} onClick={onComplete}><Icon name="check-circle" size={15}/>MARK COMPLETE</button>
-                )}
-                <button style={s.ghostBtn} onClick={onClose}>CLOSE</button>
-              </div>
-            )}
-            {isDone && <button style={s.ghostBtn} onClick={onClose}>CLOSE</button>}
-          </>
-        )}
+      <div style={{ flex:1, overflowY:'auto', padding:'32px 20px' }}>
+        <div style={{ maxWidth:'760px', margin:'0 auto' }}>
+          {error && <div role="alert" style={{ background:'var(--color-danger-bg)', border:'1px solid rgba(224,85,85,0.3)', borderRadius:'var(--radius-sm)', padding:'10px 14px', fontSize:'13px', color:'var(--color-danger)', marginBottom:'18px' }}>{error}</div>}
+          {slides === null && <div style={{ color:'var(--text-muted)' }}>Loading course...</div>}
+          {slides && total === 0 && !error && <div style={{ color:'var(--text-muted)' }}>This course has no content yet.</div>}
+          {slide && (
+            <>
+              <h2 style={{ fontFamily:'var(--font-display)', fontSize:'30px', letterSpacing:'1.5px', color:'var(--text-primary)', margin:'0 0 20px', lineHeight:1.15 }}>{slide.title}</h2>
+              <SlideBody text={slide.body} />
+              {/* Speaker notes are for presenters only and are never shown to trainees. */}
+            </>
+          )}
+          {isDone && isLast && <div style={{ marginTop:'24px', padding:'14px 16px', borderRadius:'var(--radius-sm)', background:'var(--color-success-bg)', color:'var(--color-success)', fontSize:'14px' }}>Training completed. You can review the slides any time.</div>}
+        </div>
+      </div>
 
-        {phase === 'quiz' && (
-          <>
-            <div style={{ maxHeight:'55vh', overflowY:'auto', marginBottom:'16px' }}>
-              {questions.map((q,qi)=>(
-                <div key={q.id} style={{ marginBottom:'18px', padding:'14px', background:'var(--bg-surface)', borderRadius:'var(--radius-sm)', border:'1px solid var(--border)' }}>
-                  <div style={{ fontSize:'13px', fontWeight:600, color:'var(--text-primary)', marginBottom:'10px' }}>{qi+1}. {q.question}</div>
-                  {(q.options||[]).filter(Boolean).map((opt,oi)=>(
-                    <label key={oi} style={{ display:'flex', alignItems:'center', gap:'10px', padding:'8px 10px', borderRadius:'var(--radius-sm)', marginBottom:'6px', cursor:'pointer', background:answers[qi]===oi?'var(--accent-bg)':'transparent', border:`1px solid ${answers[qi]===oi?'var(--accent-border)':'var(--border)'}`, transition:'all 150ms ease' }}>
-                      <input type="radio" checked={answers[qi]===oi} onChange={()=>setAnswers(p=>({...p,[qi]:oi}))} style={{ accentColor:'var(--accent)', cursor:'pointer' }}/>
-                      <span style={{ fontSize:'13px', color:'var(--text-primary)' }}>{opt}</span>
-                    </label>
-                  ))}
-                </div>
-              ))}
-            </div>
-            <div style={{ display:'flex', gap:'10px' }}>
-              <button style={{ ...s.saveBtn, opacity:Object.keys(answers).length<questions.length?0.6:1 }} onClick={submitQuiz} disabled={Object.keys(answers).length<questions.length}>SUBMIT QUIZ</button>
-              <button style={s.ghostBtn} onClick={()=>setPhase('read')}>BACK</button>
-            </div>
-          </>
-        )}
-
-        {phase === 'result' && (
-          <div style={{ textAlign:'center', padding:'20px 0' }}>
-            <div style={{ fontSize:'48px', fontFamily:'var(--font-display)', color:'var(--color-danger)', letterSpacing:'2px', marginBottom:'8px' }}>{score}%</div>
-            <div style={{ fontSize:'14px', color:'var(--text-secondary)', marginBottom:'20px' }}>Score below {PASS}% — please review the material and try again.</div>
-            <div style={{ display:'flex', gap:'10px', justifyContent:'center' }}>
-              <button style={s.saveBtn} onClick={()=>{setPhase('read');setAnswers({})}}>REVIEW & RETRY</button>
-              <button style={s.ghostBtn} onClick={onClose}>CLOSE</button>
-            </div>
-          </div>
-        )}
-
-        {phase === 'cert' && (
-          <div style={{ textAlign:'center', padding:'10px 0 20px' }}>
-            <div style={{ width:'80px', height:'80px', borderRadius:'50%', background:'var(--color-success-bg)', border:'3px solid var(--color-success)', display:'flex', alignItems:'center', justifyContent:'center', margin:'0 auto 16px' }}>
-              <Icon name="award" size={36} color="var(--color-success)"/>
-            </div>
-            <div style={{ fontFamily:'var(--font-display)', fontSize:'24px', letterSpacing:'2px', color:'var(--text-primary)', marginBottom:'6px' }}>PASSED!</div>
-            <div style={{ fontSize:'14px', color:'var(--text-secondary)', marginBottom:'20px' }}>Score: <strong style={{color:'var(--color-success)'}}>{score}%</strong> — {course?.title}</div>
-            <div style={{ display:'flex', gap:'10px', justifyContent:'center' }}>
-              <button style={s.saveBtn} onClick={()=>{onComplete();printCert()}}><Icon name="award" size={14}/>COMPLETE & PRINT CERTIFICATE</button>
-              <button style={{ ...s.saveBtn, background:'var(--color-success-bg)', color:'var(--color-success)', border:'1px solid rgba(58,170,106,0.3)' }} onClick={onComplete}><Icon name="check" size={14}/>COMPLETE</button>
-            </div>
-          </div>
-        )}
+      <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:'12px', padding:'14px 20px', borderTop:'1px solid var(--border)', background:'var(--bg-card)' }}>
+        <button style={{ ...navBtn, opacity: index === 0 ? 0.5 : 1 }} onClick={() => goTo(index - 1)} disabled={index === 0}><Icon name="chevron-left" size={16} />BACK</button>
+        <div style={{ fontSize:'12px', color:'var(--text-muted)' }}>{total > 0 ? `${index + 1} / ${total}` : ''}</div>
+        {isLast && !isDone
+          ? <button style={{ ...s.saveBtn, height:'46px', minWidth:'110px', justifyContent:'center', opacity: finishing ? 0.6 : 1 }} onClick={finish} disabled={finishing}><Icon name="check-circle" size={16} />{finishing ? 'SAVING...' : 'FINISH'}</button>
+          : isLast && isDone
+            ? <button style={{ ...s.saveBtn, height:'46px', minWidth:'110px', justifyContent:'center' }} onClick={onClose}>CLOSE</button>
+            : <button style={{ ...s.saveBtn, height:'46px', minWidth:'110px', justifyContent:'center', opacity: total === 0 ? 0.5 : 1 }} onClick={() => goTo(index + 1)} disabled={total === 0}>NEXT<Icon name="chevron-right" size={16} /></button>}
       </div>
     </div>
   )
@@ -538,10 +530,22 @@ function CourseReadModal({ assignment, onClose, onComplete }) {
 
 // ── Course Form Modal ─────────────────────────────────────────────────────────
 
+const IN_HOUSE_WARNING = 'This app is for in-house company training only. Certified or legally required training, such as use of force, firearms or licensing courses, must be delivered and recorded outside PostCommand.'
+
 function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
-  const [form, setForm] = useState(course ? { title:course.title, description:course.description||'', content:course.content||'', duration_minutes:course.duration_minutes||'', status:course.status||'active' } : { title:'', description:'', content:'', duration_minutes:'', status:'active' })
+  const [form, setForm] = useState(() => ({
+    title: course?.title || '',
+    description: course?.description || '',
+    duration_minutes: course?.duration_minutes || '',
+    status: course?.status || 'active',
+    source: course?.source || 'manual',
+    ai_drafted: !!course?.ai_drafted,
+    ai_reviewed_at: course?.ai_reviewed_at || null,
+  }))
+  const [slides, setSlides]       = useState(() => course ? null : [emptySlide()])   // null while loading
   const [questions, setQuestions] = useState([])
   const [saving, setSaving]       = useState(false)
+  const [saveError, setSaveError] = useState(null)
   const [aiTopic, setAiTopic]     = useState('')
   const [aiDuration, setAiDuration] = useState(() => String(course?.duration_minutes || 30))
   const [aiGenerating, setAiGenerating] = useState(false)
@@ -550,6 +554,21 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
   function setF(k,v) { setForm(prev=>({...prev,[k]:v})) }
   const inputF = e => { e.target.style.borderColor='var(--border-focus)' }
   const inputB = e => { e.target.style.borderColor='var(--border)' }
+
+  // Existing course: load its slides; a legacy course with only content opens as one slide.
+  useEffect(() => {
+    if (!course?.id) return
+    let cancelled = false
+    loadSlides(course.id)
+      .then(rows => {
+        if (cancelled) return
+        const list = rows.length ? rows.map(r => ({ ...r, key: r.id, speaker_notes: r.speaker_notes || '' })) : slidesFromLegacy(course)
+        setSlides(list.length ? list : [emptySlide()])
+      })
+      .catch(e => { if (!cancelled) { setSaveError(e.message); setSlides([emptySlide()]) } })
+    supabase.from('training_quiz_question').select('*').eq('course_id', course.id).order('order_index').then(({data})=>{ if (!cancelled) setQuestions(data||[]) })
+    return () => { cancelled = true }
+  }, [course])
 
   // The generator accepts 5 to 240 minutes; check here instead of sending a value it refuses.
   const aiMinutes = Number(aiDuration)
@@ -565,10 +584,10 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
       })
       if (error) throw error
       if (data?.error) throw new Error(data.error)
-      setF('title', data.title)
-      setF('description', data.description)
-      setF('content', data.content)
-      setF('duration_minutes', String(Math.round(aiMinutes)))
+      const aiSlides = slidesFromAi(data.slides)
+      if (aiSlides.length === 0) throw new Error('no slides')
+      setSlides(aiSlides)
+      setForm(prev => ({ ...prev, title: data.title || prev.title, description: data.description || prev.description, duration_minutes: String(Math.round(aiMinutes)), source:'ai', ai_drafted:true, ai_reviewed_at:null }))
       setShowAiPanel(false); setAiTopic('')
     } catch (e) {
       // supabase-js puts the HTTP response on error.context for non-2xx replies.
@@ -578,9 +597,7 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
     setAiGenerating(false)
   }
 
-  useEffect(() => {
-    if (course?.id) supabase.from('training_quiz_question').select('*').eq('course_id', course.id).order('order_index').then(({data})=>setQuestions(data||[]))
-  }, [course?.id])
+  function updateSlide(i, field, value) { setSlides(prev => prev.map((sl, j) => j === i ? { ...sl, [field]: value } : sl)) }
 
   function addQ() { setQuestions(p=>[...p,{_id:Date.now(),question:'',options:['','','',''],correct_answer_index:0,order_index:p.length}]) }
   function removeQ(idx) { setQuestions(p=>p.filter((_,i)=>i!==idx)) }
@@ -588,32 +605,47 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
   function setOpt(qIdx,oIdx,val) { setQuestions(p=>{ const n=[...p]; const opts=[...n[qIdx].options]; opts[oIdx]=val; n[qIdx]={...n[qIdx],options:opts}; return n }) }
 
   async function save() {
-    if (!form.title.trim()) return
-    setSaving(true)
-    const payload = { company_id:companyId, title:form.title.trim(), description:form.description.trim()||null, content:form.content.trim()||null, duration_minutes:parseInt(form.duration_minutes)||null, status:form.status, created_by:employeeId||null }
-    let courseId = course?.id
-    if (course?.id) { await supabase.from('training_course').update(payload).eq('id',course.id).eq('company_id',companyId) }
-    else { const {data} = await supabase.from('training_course').insert(payload).select().single(); courseId=data?.id }
-    if (courseId) {
-      await supabase.from('training_quiz_question').delete().eq('course_id', courseId)
+    if (!form.title.trim() || !slides) return
+    if (slidesForSave(slides).length === 0) { setSaveError('Add at least one slide with a title or text.'); return }
+    setSaving(true); setSaveError(null)
+    try {
+      const courseId = await saveCourseWithSlides({ course, companyId, employeeId, fields: form, slides })
+      const { error: qDelErr } = await supabase.from('training_quiz_question').delete().eq('course_id', courseId)
+      if (qDelErr) throw new Error(`The course was saved, but the quiz questions were not: ${qDelErr.message}`)
       const validQs = questions.filter(q=>q.question.trim()&&q.options.some(o=>o.trim()))
-      if (validQs.length > 0) await supabase.from('training_quiz_question').insert(validQs.map((q,i)=>({course_id:courseId,question:q.question.trim(),options:q.options,correct_answer_index:q.correct_answer_index,order_index:i})))
+      if (validQs.length > 0) {
+        const { error: qInsErr } = await supabase.from('training_quiz_question').insert(validQs.map((q,i)=>({course_id:courseId,question:q.question.trim(),options:q.options,correct_answer_index:q.correct_answer_index,order_index:i})))
+        if (qInsErr) throw new Error(`The course was saved, but the quiz questions were not: ${qInsErr.message}`)
+      }
+      onSaved()
+    } catch (e) {
+      setSaveError(e.message || 'Could not save the course.')
+    } finally {
+      setSaving(false)
     }
-    setSaving(false); onSaved()
   }
+
+  const unreviewed = form.ai_drafted && !form.ai_reviewed_at
+  const smallBtn = { background:'transparent', border:'1px solid var(--border)', borderRadius:'var(--radius-sm)', color:'var(--text-secondary)', cursor:'pointer', minWidth:'32px', height:'32px', display:'inline-flex', alignItems:'center', justifyContent:'center' }
 
   return (
     <div style={s.overlay} onClick={e => { if(e.target===e.currentTarget) onClose() }}>
-      <div style={s.modal}>
+      <div style={{ ...s.modal, maxWidth:'760px' }}>
         <div style={s.mHead}>
           <div style={s.mTitle}>{course ? 'EDIT COURSE' : 'NEW COURSE'}</div>
           <div style={{ display:'flex', gap:'8px', alignItems:'center' }}>
             <button style={{ display:'inline-flex', alignItems:'center', gap:'6px', background:'var(--accent-bg)', color:'var(--accent)', border:'1px solid var(--accent-border)', borderRadius:'var(--radius-sm)', padding:'0 12px', height:'36px', fontFamily:'var(--font-condensed)', fontSize:'11px', fontWeight:700, letterSpacing:'1px', cursor:'pointer' }} onClick={()=>setShowAiPanel(p=>!p)}>
               <Icon name="zap" size={12}/>AI GENERATE
             </button>
-            <button style={s.closeBtn} onClick={onClose}><Icon name="x" size={18} /></button>
+            <button style={s.closeBtn} onClick={onClose} aria-label="Close"><Icon name="x" size={18} /></button>
           </div>
         </div>
+
+        {!course && (
+          <div role="note" style={{ background:'var(--color-warning-bg)', border:'1px solid rgba(232,148,58,0.35)', borderRadius:'var(--radius-sm)', padding:'10px 14px', fontSize:'12px', color:'var(--text-primary)', lineHeight:1.5, marginBottom:'14px' }}>
+            {IN_HOUSE_WARNING}
+          </div>
+        )}
 
         {showAiPanel && (
           <div style={{ background:'var(--accent-bg)', border:'1px solid var(--accent-border)', borderRadius:'var(--radius-sm)', padding:'14px', marginBottom:'16px' }}>
@@ -621,7 +653,7 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
               <Icon name="zap" size={12}/>Generate with AI
             </div>
             <div style={{ display:'flex', gap:'8px', marginBottom:'8px' }}>
-              <input style={{ ...s.inp, flex:1 }} value={aiTopic} maxLength={199} aria-label="Course topic" onChange={e=>setAiTopic(e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="e.g. Use of Force Policy for Private Security Officers" onKeyDown={e=>e.key==='Enter'&&generateWithAI()}/>
+              <input style={{ ...s.inp, flex:1 }} value={aiTopic} maxLength={199} aria-label="Course topic" onChange={e=>setAiTopic(e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="e.g. Radio etiquette on patrol" onKeyDown={e=>e.key==='Enter'&&generateWithAI()}/>
               <input style={{ ...s.inp, width:'96px', flexShrink:0 }} type="number" min="5" max="240" step="1" inputMode="numeric" aria-label="Duration in minutes" title="Duration (minutes)" value={aiDuration} onChange={e=>setAiDuration(e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="min"/>
               <button style={{ ...s.saveBtn, height:'44px', padding:'0 18px', opacity:(!aiTopic.trim()||!aiDurationValid||aiGenerating)?0.6:1 }} onClick={generateWithAI} disabled={!aiTopic.trim()||!aiDurationValid||aiGenerating}>
                 {aiGenerating ? <><Icon name="loader" size={14}/>WRITING...</> : <><Icon name="arrow-right" size={14}/>GENERATE</>}
@@ -629,21 +661,28 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
             </div>
             {!aiDurationValid && <div role="alert" style={{ fontSize:'12px', color:'var(--color-danger)', marginBottom:'4px' }}>Duration must be between 5 and 240 minutes</div>}
             {aiError && <div role="alert" style={{ fontSize:'12px', color:'var(--color-danger)' }}>{aiError}</div>}
-            <div style={{ fontSize:'11px', color:'var(--text-muted)' }}>Claude will generate title, description, and full course content. You can edit before saving.</div>
+            <div style={{ fontSize:'11px', color:'var(--text-muted)' }}>Claude drafts the title, description and slides. Generating replaces the slides below. Review and edit before saving.</div>
           </div>
+        )}
+
+        {unreviewed && (
+          <div role="status" style={{ display:'flex', alignItems:'center', gap:'12px', flexWrap:'wrap', background:'var(--color-warning-bg)', border:'1px solid rgba(232,148,58,0.45)', borderRadius:'var(--radius-sm)', padding:'10px 14px', marginBottom:'14px' }}>
+            <Icon name="alert-triangle" size={16} color="var(--color-warning)" />
+            <div style={{ flex:1, fontSize:'13px', fontWeight:700, color:'var(--text-primary)' }}>AI-drafted, review before use</div>
+            <button style={{ ...s.ghostBtn, height:'34px', fontSize:'11px', padding:'0 12px' }} onClick={() => setF('ai_reviewed_at', new Date().toISOString())}><Icon name="check" size={12}/>MARK REVIEWED</button>
+          </div>
+        )}
+        {form.ai_drafted && form.ai_reviewed_at && (
+          <div style={{ fontSize:'12px', color:'var(--color-success)', marginBottom:'12px' }}>AI-drafted, reviewed {new Date(form.ai_reviewed_at).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}{course?.ai_reviewed_at === form.ai_reviewed_at ? '' : ' (saved when you save the course)'}</div>
         )}
 
         <div style={s.field}>
           <div style={s.lbl}>Title *</div>
-          <input style={s.inp} value={form.title} onChange={e=>setF('title',e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="e.g. Use of Force Policy" />
+          <input style={s.inp} value={form.title} onChange={e=>setF('title',e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="e.g. Radio Etiquette" />
         </div>
         <div style={s.field}>
           <div style={s.lbl}>Description</div>
           <input style={s.inp} value={form.description} onChange={e=>setF('description',e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="Brief summary shown on the card..." />
-        </div>
-        <div style={s.field}>
-          <div style={s.lbl}>Course Content</div>
-          <textarea style={{ ...s.ta, minHeight:'180px' }} value={form.content} onChange={e=>setF('content',e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="Enter the full course material here. Supports plain text." />
         </div>
         <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:'12px', marginBottom:'14px' }}>
           <div>
@@ -657,6 +696,27 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
             </select>
           </div>
         </div>
+
+        <div style={s.sectionLbl}>Slides</div>
+        {slides === null ? <div style={{ fontSize:'13px', color:'var(--text-muted)', marginBottom:'14px' }}>Loading slides...</div> : (
+          <>
+            {slides.map((sl, i) => (
+              <div key={sl.key || sl.id || i} style={{ background:'var(--bg-surface)', borderRadius:'var(--radius-sm)', border:'1px solid var(--border)', padding:'12px', marginBottom:'10px' }}>
+                <div style={{ display:'flex', alignItems:'center', gap:'6px', marginBottom:'8px' }}>
+                  <div style={{ flex:1, fontSize:'11px', fontFamily:'var(--font-condensed)', letterSpacing:'1px', color:'var(--text-muted)', textTransform:'uppercase' }}>Slide {i + 1}</div>
+                  <button style={{ ...smallBtn, opacity: i === 0 ? 0.4 : 1 }} disabled={i === 0} onClick={() => setSlides(p => moveSlide(p, i, -1))} aria-label={`Move slide ${i + 1} up`}><Icon name="chevron-up" size={14}/></button>
+                  <button style={{ ...smallBtn, opacity: i === slides.length - 1 ? 0.4 : 1 }} disabled={i === slides.length - 1} onClick={() => setSlides(p => moveSlide(p, i, 1))} aria-label={`Move slide ${i + 1} down`}><Icon name="chevron-down" size={14}/></button>
+                  <button style={{ ...smallBtn, color:'var(--color-danger)', opacity: slides.length === 1 ? 0.4 : 1 }} disabled={slides.length === 1} onClick={() => setSlides(p => removeSlide(p, i))} aria-label={`Delete slide ${i + 1}`}><Icon name="trash-2" size={13}/></button>
+                </div>
+                <input style={{ ...s.inp, marginBottom:'8px' }} value={sl.title} onChange={e=>updateSlide(i,'title',e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="Slide title" aria-label={`Slide ${i + 1} title`} />
+                <textarea style={{ ...s.ta, minHeight:'110px', marginBottom:'8px' }} value={sl.body} onChange={e=>updateSlide(i,'body',e.target.value)} onFocus={inputF} onBlur={inputB} placeholder={'Slide text. Start a line with "- " for a bullet point.'} aria-label={`Slide ${i + 1} text`} />
+                <textarea style={{ ...s.ta, minHeight:'56px', fontSize:'12px' }} value={sl.speaker_notes || ''} onChange={e=>updateSlide(i,'speaker_notes',e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="Speaker notes (only shown here, never to trainees)" aria-label={`Slide ${i + 1} speaker notes`} />
+              </div>
+            ))}
+            <button style={{...s.ghostBtn,height:'34px',fontSize:'11px',padding:'0 14px',marginBottom:'16px',borderStyle:'dashed'}} onClick={() => setSlides(p => [...p, emptySlide()])}><Icon name="plus" size={12}/>ADD SLIDE</button>
+          </>
+        )}
+
         <div style={s.sectionLbl}>Quiz Questions (optional)</div>
         {questions.map((q,qi)=>(
           <div key={q._id||q.id||qi} style={{background:'var(--bg-surface)',borderRadius:'var(--radius-sm)',border:'1px solid var(--border)',padding:'12px',marginBottom:'10px'}}>
@@ -676,8 +736,9 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
         ))}
         <button style={{...s.ghostBtn,height:'34px',fontSize:'11px',padding:'0 14px',marginBottom:'16px',borderStyle:'dashed'}} onClick={addQ}><Icon name="plus" size={12}/>ADD QUESTION</button>
 
+        {saveError && <div role="alert" style={{ background:'var(--color-danger-bg)', border:'1px solid rgba(224,85,85,0.3)', borderRadius:'var(--radius-sm)', padding:'10px 14px', fontSize:'13px', color:'var(--color-danger)', marginBottom:'12px' }}>{saveError}</div>}
         <div style={{ display:'flex', gap:'10px' }}>
-          <button style={{ ...s.saveBtn, opacity:(!form.title.trim()||saving)?0.6:1 }} onClick={save} disabled={!form.title.trim()||saving}>
+          <button style={{ ...s.saveBtn, opacity:(!form.title.trim()||saving||!slides)?0.6:1 }} onClick={save} disabled={!form.title.trim()||saving||!slides}>
             <Icon name="save" size={14} />{saving?'SAVING...':'SAVE COURSE'}
           </button>
           <button style={s.ghostBtn} onClick={onClose}>CANCEL</button>
@@ -689,8 +750,7 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
 
 // ── Course Detail Panel ───────────────────────────────────────────────────────
 
-function CourseDetailPanel({ course, stats, assignments, empMap, onClose, onEdit, onDelete, onAssign }) {
-  const meta = assignStatusMeta
+function CourseDetailPanel({ course, stats, assignments, empMap, onClose, onEdit, onDelete, onAssign, canManage, canAssign }) {
   return (
     <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.55)', zIndex:400, display:'flex', alignItems:'stretch', justifyContent:'flex-end' }} onClick={onClose}>
       <div style={{ width:'420px', maxWidth:'100vw', background:'var(--bg-card)', borderLeft:'1px solid var(--border)', display:'flex', flexDirection:'column', animation:'slideIn 200ms ease' }} onClick={e=>e.stopPropagation()}>
@@ -703,6 +763,7 @@ function CourseDetailPanel({ course, stats, assignments, empMap, onClose, onEdit
           <button style={s.closeBtn} onClick={onClose}><Icon name="x" size={18} /></button>
         </div>
         <div style={{ flex:1, overflowY:'auto', padding:'18px 22px' }}>
+          {needsReview(course) && <div style={{ fontSize:'12px', fontWeight:700, color:'var(--color-warning)', marginBottom:'12px' }}>AI-drafted, review before use. Edit the course and click Mark reviewed before assigning it.</div>}
           {course.description && <p style={{ fontSize:'13px', color:'var(--text-secondary)', lineHeight:1.6, marginBottom:'16px' }}>{course.description}</p>}
           {stats && stats.total > 0 && (
             <div style={{ marginBottom:'18px' }}>
@@ -731,9 +792,9 @@ function CourseDetailPanel({ course, stats, assignments, empMap, onClose, onEdit
           })}
         </div>
         <div style={{ padding:'16px 22px', borderTop:'1px solid var(--border)', display:'flex', gap:'8px', flexWrap:'wrap', flexShrink:0 }}>
-          <button style={{ ...s.saveBtn, height:'38px', fontSize:'12px', padding:'0 16px' }} onClick={onAssign}><Icon name="user-plus" size={13} />ASSIGN</button>
-          <button style={{ ...s.ghostBtn, height:'38px', fontSize:'12px', padding:'0 14px' }} onClick={onEdit}><Icon name="edit-2" size={13} />EDIT</button>
-          <button style={{ ...s.dangerBtn, height:'38px', fontSize:'12px', padding:'0 12px' }} onClick={() => { if(window.confirm('Delete this course?')) onDelete(course.id) }}><Icon name="trash-2" size={13} /></button>
+          {canAssign && <button style={{ ...s.saveBtn, height:'38px', fontSize:'12px', padding:'0 16px' }} onClick={onAssign}><Icon name="user-plus" size={13} />ASSIGN</button>}
+          {canManage && <button style={{ ...s.ghostBtn, height:'38px', fontSize:'12px', padding:'0 14px' }} onClick={onEdit}><Icon name="edit-2" size={13} />EDIT</button>}
+          {canManage && <button style={{ ...s.dangerBtn, height:'38px', fontSize:'12px', padding:'0 12px' }} onClick={() => { if(window.confirm('Delete this course?')) onDelete(course.id) }}><Icon name="trash-2" size={13} /></button>}
         </div>
       </div>
     </div>
@@ -742,33 +803,30 @@ function CourseDetailPanel({ course, stats, assignments, empMap, onClose, onEdit
 
 // ── Assign Modal ──────────────────────────────────────────────────────────────
 
-function AssignModal({ course, employees, assignments, companyId, onClose, onSaved }) {
+function AssignModal({ course, employees, assignments, companyId, assignedBy, onClose, onSaved }) {
   const [selected, setSelected] = useState([])
   const [dueDate, setDueDate]   = useState('')
   const [saving, setSaving]     = useState(false)
-  const alreadyAssigned = new Set(assignments.filter(a=>a.course_id===course.id).map(a=>a.employee_id))
+  const [error, setError]       = useState(null)
+  const alreadyAssigned = new Set(assignments.filter(a=>a.training_id===course.id).map(a=>a.employee_id))
+  const blocked = needsReview(course)
 
   function toggle(id) { setSelected(prev => prev.includes(id) ? prev.filter(x=>x!==id) : [...prev, id]) }
   function selectAll() { setSelected(employees.filter(e=>!alreadyAssigned.has(e.id)).map(e=>e.id)) }
 
   async function save() {
-    if (selected.length === 0) return
-    setSaving(true)
-    try {
-      await supabase.from('training_assignment').insert(
-        selected.map(eid => ({ company_id:companyId, course_id:course.id, employee_id:eid, status:'pending', due_date:dueDate||null }))
-      )
-      // Email each assigned employee
-      for (const eid of selected) {
-        const emp = employees.find(e=>e.id===eid)
-        if (emp?.email) {
-          const dueFmt = dueDate ? new Date(dueDate+'T12:00:00').toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'}) : null
-          emailTrainingAssigned({ to:emp.email, firstName:emp.first_name, courseTitle:course.title, dueDate:dueFmt, duration:course.duration_minutes })
-        }
+    if (selected.length === 0 || blocked) return
+    setSaving(true); setError(null)
+    const { error: assignErr } = await assignTraining({ companyId, courseId:course.id, employeeIds:selected, assignedBy, dueDate })
+    setSaving(false)
+    if (assignErr) { setError(assignErr); return }
+    // Email each assigned employee (best effort; the assignment is already saved).
+    for (const eid of selected) {
+      const emp = employees.find(e=>e.id===eid)
+      if (emp?.email) {
+        const dueFmt = dueDate ? new Date(dueDate+'T12:00:00').toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'}) : null
+        emailTrainingAssigned({ to:emp.email, firstName:emp.first_name, courseTitle:course.title, dueDate:dueFmt, duration:course.duration_minutes })
       }
-    } catch(e) {
-    } finally {
-      setSaving(false)
     }
     onSaved()
   }
@@ -785,36 +843,48 @@ function AssignModal({ course, employees, assignments, companyId, onClose, onSav
           </div>
           <button style={s.closeBtn} onClick={onClose}><Icon name="x" size={18} /></button>
         </div>
-        <div style={s.field}>
-          <div style={s.lbl}>Due Date (optional)</div>
-          <input style={s.inp} type="date" value={dueDate} onChange={e=>setDueDate(e.target.value)}
-            onFocus={e=>e.target.style.borderColor='var(--border-focus)'}
-            onBlur={e=>e.target.style.borderColor='var(--border)'}
-          />
-        </div>
-        <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:'10px' }}>
-          <div style={s.lbl}>Select Employees</div>
-          <button style={{ background:'transparent', border:'none', fontSize:'12px', color:'var(--accent)', cursor:'pointer', padding:'0' }} onClick={selectAll}>Select All</button>
-        </div>
-        <div style={{ maxHeight:'260px', overflowY:'auto', border:'1px solid var(--border)', borderRadius:'var(--radius-sm)', marginBottom:'18px' }}>
-          {eligible.length === 0 ? (
-            <div style={{ padding:'20px', textAlign:'center', fontSize:'13px', color:'var(--text-muted)' }}>All employees are already assigned.</div>
-          ) : eligible.map((emp,i) => (
-            <label key={emp.id} style={{ display:'flex', alignItems:'center', gap:'12px', padding:'11px 14px', borderBottom: i<eligible.length-1?'1px solid var(--border)':'none', cursor:'pointer', background: selected.includes(emp.id)?'var(--accent-bg)':'transparent', transition:'background 150ms ease' }}>
-              <input type="checkbox" checked={selected.includes(emp.id)} onChange={() => toggle(emp.id)} style={{ accentColor:'var(--accent)', width:'16px', height:'16px', cursor:'pointer' }} />
-              <div>
-                <div style={{ fontSize:'13px', color:'var(--text-primary)', fontWeight:500 }}>{emp.first_name} {emp.last_name}</div>
-                <div style={{ fontSize:'11px', color:'var(--text-muted)' }}>{ROLE_LABELS[emp.role]??emp.role}</div>
-              </div>
-            </label>
-          ))}
-        </div>
-        <div style={{ display:'flex', gap:'10px' }}>
-          <button style={{ ...s.saveBtn, opacity:(selected.length===0||saving)?0.6:1 }} onClick={save} disabled={selected.length===0||saving}>
-            <Icon name="user-plus" size={14} />{saving?'ASSIGNING...': `ASSIGN TO ${selected.length || ''} EMPLOYEE${selected.length!==1?'S':''}`}
-          </button>
-          <button style={s.ghostBtn} onClick={onClose}>CANCEL</button>
-        </div>
+        {blocked ? (
+          <>
+            <div role="alert" style={{ background:'var(--color-warning-bg)', border:'1px solid rgba(232,148,58,0.45)', borderRadius:'var(--radius-sm)', padding:'12px 14px', fontSize:'13px', color:'var(--text-primary)', lineHeight:1.5, marginBottom:'16px' }}>
+              This course was drafted by AI and must be reviewed before it can be assigned. Open the course, check every slide, and click Mark reviewed.
+            </div>
+            <button style={s.ghostBtn} onClick={onClose}>CLOSE</button>
+          </>
+        ) : (
+          <>
+            <div style={s.field}>
+              <div style={s.lbl}>Due Date (optional)</div>
+              <input style={s.inp} type="date" value={dueDate} onChange={e=>setDueDate(e.target.value)}
+                onFocus={e=>e.target.style.borderColor='var(--border-focus)'}
+                onBlur={e=>e.target.style.borderColor='var(--border)'}
+              />
+            </div>
+            <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:'10px' }}>
+              <div style={s.lbl}>Select Employees</div>
+              <button style={{ background:'transparent', border:'none', fontSize:'12px', color:'var(--accent)', cursor:'pointer', padding:'0' }} onClick={selectAll}>Select All</button>
+            </div>
+            <div style={{ maxHeight:'260px', overflowY:'auto', border:'1px solid var(--border)', borderRadius:'var(--radius-sm)', marginBottom:'14px' }}>
+              {eligible.length === 0 ? (
+                <div style={{ padding:'20px', textAlign:'center', fontSize:'13px', color:'var(--text-muted)' }}>All employees are already assigned.</div>
+              ) : eligible.map((emp,i) => (
+                <label key={emp.id} style={{ display:'flex', alignItems:'center', gap:'12px', padding:'11px 14px', borderBottom: i<eligible.length-1?'1px solid var(--border)':'none', cursor:'pointer', background: selected.includes(emp.id)?'var(--accent-bg)':'transparent', transition:'background 150ms ease' }}>
+                  <input type="checkbox" checked={selected.includes(emp.id)} onChange={() => toggle(emp.id)} style={{ accentColor:'var(--accent)', width:'16px', height:'16px', cursor:'pointer' }} />
+                  <div>
+                    <div style={{ fontSize:'13px', color:'var(--text-primary)', fontWeight:500 }}>{emp.first_name} {emp.last_name}{emp.id === assignedBy ? ' (you)' : ''}</div>
+                    <div style={{ fontSize:'11px', color:'var(--text-muted)' }}>{ROLE_LABELS[emp.role]??emp.role}</div>
+                  </div>
+                </label>
+              ))}
+            </div>
+            {error && <div role="alert" style={{ background:'var(--color-danger-bg)', border:'1px solid rgba(224,85,85,0.3)', borderRadius:'var(--radius-sm)', padding:'10px 14px', fontSize:'13px', color:'var(--color-danger)', marginBottom:'12px' }}>{error}</div>}
+            <div style={{ display:'flex', gap:'10px' }}>
+              <button style={{ ...s.saveBtn, opacity:(selected.length===0||saving)?0.6:1 }} onClick={save} disabled={selected.length===0||saving}>
+                <Icon name="user-plus" size={14} />{saving?'ASSIGNING...': `ASSIGN TO ${selected.length || ''} EMPLOYEE${selected.length!==1?'S':''}`}
+              </button>
+              <button style={s.ghostBtn} onClick={onClose}>CANCEL</button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   )
@@ -980,9 +1050,9 @@ function CertificatesTab({ companyId, courses, employees, assignments }) {
   async function generateCert(assignment) {
     setGenerating(true)
     const empName  = empMap[assignment.employee_id]||'Officer'
-    const course   = courseMap[assignment.course_id]
+    const course   = courseMap[assignment.training_id]
     const certNum  = `PC-${Date.now().toString(36).toUpperCase()}`
-    const date     = new Date(assignment.completed_at||new Date()).toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'})
+    const date     = new Date(assignment.completion_date||new Date()).toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'})
     const canvas   = document.createElement('canvas')
     canvas.width = 900; canvas.height = 636
     const ctx    = canvas.getContext('2d')
@@ -1002,7 +1072,7 @@ function CertificatesTab({ companyId, courses, employees, assignments }) {
     ctx.font='16px Georgia,serif'; ctx.fillStyle='#888'; ctx.fillText(date,450,445)
     ctx.font='12px sans-serif'; ctx.fillStyle='#aaa'; ctx.fillText(`Certificate No: ${certNum}`,450,520)
     const link = document.createElement('a'); link.href=canvas.toDataURL('image/png'); link.download=`cert-${empName.replace(/\s+/g,'-')}-${certNum}.png`; link.click()
-    await supabase.from('training_certificate').upsert({ company_id:companyId, employee_id:assignment.employee_id, course_id:assignment.course_id, cert_number:certNum, issued_at:new Date().toISOString(), template_url:templateUrl||null },{ onConflict:'employee_id,course_id' })
+    await supabase.from('training_certificate').upsert({ company_id:companyId, employee_id:assignment.employee_id, course_id:assignment.training_id, cert_number:certNum, issued_at:new Date().toISOString(), template_url:templateUrl||null },{ onConflict:'employee_id,course_id' })
     setGenerating(false)
   }
 
@@ -1022,12 +1092,12 @@ function CertificatesTab({ companyId, courses, employees, assignments }) {
       {completed.length===0 ? <div style={{textAlign:'center',padding:'32px',color:'var(--text-muted)',fontSize:'13px'}}>No completed assignments yet.</div>
         : <div style={{background:'var(--bg-card)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',overflow:'hidden'}}>
           {completed.map((a,i)=>{
-            const course = courseMap[a.course_id]
+            const course = courseMap[a.training_id]
             return (
               <div key={a.id} style={{display:'flex',alignItems:'center',gap:'14px',padding:'12px 18px',borderBottom:i<completed.length-1?'1px solid var(--border)':'none'}}>
                 <div style={{flex:1}}>
                   <div style={{fontSize:'13px',fontWeight:600,color:'var(--text-primary)'}}>{empMap[a.employee_id]||'—'}</div>
-                  <div style={{fontSize:'11px',color:'var(--text-muted)',marginTop:'1px'}}>{course?.title||'—'} · Completed {a.completed_at?new Date(a.completed_at).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):'—'}</div>
+                  <div style={{fontSize:'11px',color:'var(--text-muted)',marginTop:'1px'}}>{course?.title||'—'} · Completed {a.completion_date?new Date(a.completion_date).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):'—'}</div>
                 </div>
                 <button style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--color-success-bg)',color:'var(--color-success)',border:'1px solid rgba(58,170,106,0.3)',borderRadius:'var(--radius-sm)',padding:'0 12px',height:'32px',fontFamily:'var(--font-condensed)',fontSize:'11px',fontWeight:700,cursor:'pointer',opacity:generating?0.6:1}} onClick={()=>generateCert(a)} disabled={generating}>
                   <Icon name="award" size={12}/>{generating?'GENERATING...':'DOWNLOAD CERT'}

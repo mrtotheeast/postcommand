@@ -14,6 +14,8 @@ import { usePermission, usePermissions } from '../../hooks/usePermission'
 import { DOCUMENT_TYPES, MEDICAL_TYPE_HINT, documentTypeLabel, isMedicalType } from '../../config/documentTypes'
 import { BUCKETS, buildPath, uploadFile, SignedLink } from '../../lib/storageFiles'
 import UploadFormatNote from '../../components/ui/UploadFormatNote'
+import { assignTraining } from '../../lib/trainingData'
+import { needsReview } from '../../lib/trainingSlides'
 
 function friendlyError(err) {
   const msg = err?.message || ''
@@ -671,6 +673,8 @@ function TrainingTab({ emp, canEdit }) {
   const [showAssign, setShowAssign]   = useState(false)
   const [form, setForm]               = useState({ course_id:'', due_date:'' })
   const [assigning, setAssigning]     = useState(false)
+  const [assignError, setAssignError] = useState(null)
+  const { profile: viewer }           = useAuth()
 
   useEffect(() => { load() }, [emp.id])
 
@@ -678,7 +682,7 @@ function TrainingTab({ emp, canEdit }) {
     setLoading(true)
     const [{ data: aData }, { data: cData }] = await Promise.all([
       supabase.from('training_assignment').select('*, training_course(title,description)').eq('employee_id', emp.id).order('created_at', {ascending:false}),
-      supabase.from('training_course').select('id,title').eq('company_id', emp.company_id).eq('status','active').order('title'),
+      supabase.from('training_course').select('id,title,ai_drafted,ai_reviewed_at').eq('company_id', emp.company_id).eq('status','active').order('title'),
     ])
     setAssignments(aData||[])
     setCourses(cData||[])
@@ -687,9 +691,15 @@ function TrainingTab({ emp, canEdit }) {
 
   async function assign() {
     if (!form.course_id) return
-    setAssigning(true)
-    await supabase.from('training_assignment').insert({ company_id:emp.company_id, employee_id:emp.id, course_id:form.course_id, status:'not_started', assigned_at:new Date().toISOString(), due_date:form.due_date||null })
-    setAssigning(false); setShowAssign(false); setForm({ course_id:'', due_date:'' }); load()
+    const course = courses.find(c => c.id === form.course_id)
+    if (needsReview(course)) { setAssignError('This course was drafted by AI and must be reviewed before it can be assigned.'); return }
+    setAssigning(true); setAssignError(null)
+    // assigned_by is the signed-in user's own employee record.
+    const { data: me } = await supabase.from('employee').select('id').eq('user_id', viewer?.id).eq('company_id', emp.company_id).maybeSingle()
+    const { error } = await assignTraining({ companyId:emp.company_id, courseId:form.course_id, employeeIds:[emp.id], assignedBy:me?.id, dueDate:form.due_date })
+    setAssigning(false)
+    if (error) { setAssignError(error); return }
+    setShowAssign(false); setForm({ course_id:'', due_date:'' }); load()
   }
 
   const completed = assignments.filter(a=>a.status==='completed').length
@@ -729,6 +739,7 @@ function TrainingTab({ emp, canEdit }) {
               <input type="date" value={form.due_date} onChange={e=>setForm(p=>({...p,due_date:e.target.value}))} style={{background:'var(--bg-input)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'8px 10px',fontSize:'13px',color:'var(--text-primary)',outline:'none',width:'100%'}}/>
             </div>
           </div>
+          {assignError && <div role="alert" style={{fontSize:'12px',color:'var(--color-danger)',marginBottom:'8px'}}>{assignError}</div>}
           <div style={{display:'flex',gap:'8px'}}>
             <button onClick={assign} disabled={!form.course_id||assigning} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent)',color:'var(--text-inverse)',border:'none',borderRadius:'var(--radius-sm)',padding:'0 14px',height:'34px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,cursor:'pointer',opacity:(!form.course_id||assigning)?0.6:1}}><Icon name="save" size={13}/>{assigning?'ASSIGNING...':'ASSIGN'}</button>
             <button onClick={()=>setShowAssign(false)} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'transparent',color:'var(--text-secondary)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'0 12px',height:'34px',fontFamily:'var(--font-condensed)',fontSize:'12px',cursor:'pointer'}}>CANCEL</button>
@@ -750,7 +761,7 @@ function TrainingTab({ emp, canEdit }) {
                   <div style={{fontSize:'11px',color:'var(--text-muted)',display:'flex',gap:'10px',flexWrap:'wrap'}}>
                     <span>Assigned {fmtD(a.assigned_at)}</span>
                     {a.due_date && <span style={{color:new Date(a.due_date)<new Date()&&a.status!=='completed'?'var(--color-danger)':undefined}}>Due {fmtD(a.due_date)}</span>}
-                    {a.completed_at && <span style={{color:'var(--color-success)'}}>Completed {fmtD(a.completed_at)}</span>}
+                    {a.completion_date && <span style={{color:'var(--color-success)'}}>Completed {fmtD(a.completion_date)}</span>}
                   </div>
                 </div>
                 <span style={{fontSize:'11px',fontWeight:700,padding:'2px 8px',borderRadius:'10px',background:meta.bg,color:meta.color,fontFamily:'var(--font-condensed)',whiteSpace:'nowrap'}}>{meta.label}</span>
