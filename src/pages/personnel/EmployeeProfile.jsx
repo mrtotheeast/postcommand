@@ -15,6 +15,7 @@ import { DOCUMENT_TYPES, MEDICAL_TYPE_HINT, documentTypeLabel, isMedicalType } f
 import { BUCKETS, buildPath, uploadFile, SignedLink } from '../../lib/storageFiles'
 import UploadFormatNote from '../../components/ui/UploadFormatNote'
 import { assignTraining } from '../../lib/trainingData'
+import { assignmentStatusMeta } from '../../lib/trainingStatus'
 import { needsReview } from '../../lib/trainingSlides'
 
 function friendlyError(err) {
@@ -658,13 +659,6 @@ export default function EmployeeProfile({ emp: listEmp, allEmployees, activeTab,
 
 // ── Training Tab ──────────────────────────────────────────────────────────────
 
-const ASSIGN_STATUS_META = {
-  not_started:  { bg:'var(--border)',              color:'var(--text-muted)',    label:'Not Started' },
-  in_progress:  { bg:'var(--color-info-bg)',       color:'var(--color-info)',    label:'In Progress' },
-  completed:    { bg:'var(--color-success-bg)',    color:'var(--color-success)', label:'Completed' },
-  overdue:      { bg:'var(--color-danger-bg)',     color:'var(--color-danger)',  label:'Overdue' },
-  pending:      { bg:'var(--border)',              color:'var(--text-muted)',    label:'Pending' },
-}
 
 function TrainingTab({ emp }) {
   // Assigning needs training.manage (sergeant and up by default), not Personnel edit rights.
@@ -754,7 +748,7 @@ function TrainingTab({ emp }) {
       ) : (
         <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>
           {assignments.map(a => {
-            const meta = ASSIGN_STATUS_META[a.status] || ASSIGN_STATUS_META.pending
+            const meta = assignmentStatusMeta(a.status)
             const course = a.training_course
             return (
               <div key={a.id} style={{background:'var(--bg-card)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',padding:'12px 16px',display:'flex',alignItems:'flex-start',gap:'12px'}}>

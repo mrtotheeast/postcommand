@@ -9,10 +9,11 @@ import { emailTrainingAssigned } from '../../lib/email'
 import { EmployeeCombobox } from '../../components/ui/Combobox'
 import { usePermissions } from '../../hooks/usePermission'
 import { emptySlide, moveSlide, removeSlide, slidesForSave, slidesFromLegacy, slidesFromAi, progressPercent, resumeIndex, needsReview } from '../../lib/trainingSlides'
+import { ASSIGNMENT_STATUSES, ASSIGNMENT_STATUS_META, assignmentStatusMeta as assignStatusMeta, isOpenAssignment } from '../../lib/trainingStatus'
 import { loadSlides, saveCourseWithSlides, assignTraining, startAssignment, saveProgress, finishAssignment } from '../../lib/trainingData'
 
 const COURSE_STATUS  = { draft:'Draft', active:'Active', archived:'Archived' }
-const ASSIGN_STATUS  = { pending:'Pending', in_progress:'In Progress', completed:'Completed', overdue:'Overdue' }
+const ASSIGN_STATUS  = Object.fromEntries(ASSIGNMENT_STATUSES.map(k => [k, ASSIGNMENT_STATUS_META[k].label]))
 
 const s = {
   page:     { padding:'24px', maxWidth:'1100px', animation:'fadeIn 200ms ease' },
@@ -56,15 +57,6 @@ const s = {
   sectionLbl:{ fontSize:'10px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1.5px', fontFamily:'var(--font-condensed)', margin:'18px 0 10px', borderBottom:'1px solid var(--border)', paddingBottom:'6px' },
   progressBar:{ height:'6px', borderRadius:'3px', background:'var(--border)', overflow:'hidden', marginTop:'4px' },
   progressFill:{ height:'100%', borderRadius:'3px', background:'var(--color-success)', transition:'width 400ms ease' },
-}
-
-function assignStatusMeta(status) {
-  return {
-    pending:     { bg:'var(--border)',              color:'var(--text-muted)',    label:'Pending' },
-    in_progress: { bg:'var(--color-info-bg)',       color:'var(--color-info)',    label:'In Progress' },
-    completed:   { bg:'var(--color-success-bg)',    color:'var(--color-success)', label:'Completed' },
-    overdue:     { bg:'var(--color-danger-bg)',     color:'var(--color-danger)',  label:'Overdue' },
-  }[status] || { bg:'var(--border)', color:'var(--text-muted)', label:status }
 }
 
 export default function Training() {
@@ -142,7 +134,7 @@ export default function Training() {
       setAssignments(assignData || [])
 
       // Badge: pending assignments for this employee
-      const pending = (assignData||[]).filter(a => empData && a.employee_id === empData.id && (a.status === 'pending' || a.status === 'in_progress'))
+      const pending = (assignData||[]).filter(a => empData && a.employee_id === empData.id && isOpenAssignment(a))
       if (pending.length > 0) incrementBadge('pending_training')
       else clearBadge('pending_training')
 
@@ -176,7 +168,7 @@ export default function Training() {
     const m = {}
     for (const c of courses) {
       const ca = assignments.filter(a => a.training_id === c.id)
-      m[c.id] = { total: ca.length, completed: ca.filter(a => a.status === 'completed').length, pending: ca.filter(a => a.status === 'pending' || a.status === 'in_progress').length }
+      m[c.id] = { total: ca.length, completed: ca.filter(a => a.status === 'completed').length, pending: ca.filter(isOpenAssignment).length }
     }
     return m
   }, [courses, assignments])
@@ -189,7 +181,7 @@ export default function Training() {
   const totalAssigned    = assignments.length
   const totalCompleted   = assignments.filter(a => a.status === 'completed').length
   const completionRate   = totalAssigned > 0 ? Math.round((totalCompleted/totalAssigned)*100) : 0
-  const myPending        = myAssignments.filter(a => a.status === 'pending' || a.status === 'in_progress').length
+  const myPending        = myAssignments.filter(isOpenAssignment).length
 
   if (loading) return <div style={{ padding:'24px' }}>{[...Array(4)].map((_,i) => <div key={i} className="skeleton" style={{ height:'120px', borderRadius:'10px', marginBottom:'12px' }} />)}</div>
   if (error) return (
@@ -416,17 +408,24 @@ function SlideBody({ text }) {
   )
 }
 
-function CourseViewer({ assignment, onClose }) {
-  const course = assignment.course
-  const [slides, setSlides] = useState(null)       // null while loading
+// Full-screen slide viewer. With `assignment` it records start, progress and
+// completion for the trainee. With `preview` ({ title, slides }) it shows the
+// designer's unsaved slides and never writes to the database.
+function CourseViewer({ assignment, preview, onClose }) {
+  const isPreview = !!preview
+  const course = isPreview ? { title: preview.title } : assignment.course
+  const [slides, setSlides] = useState(() => isPreview ? preview.slides : null)   // null while loading
   const [index, setIndex] = useState(0)
-  const [status, setStatus] = useState(assignment.status)
+  const [status, setStatus] = useState(isPreview ? null : assignment.status)
   const [error, setError] = useState(null)
   const [finishing, setFinishing] = useState(false)
-  const savedPct = useRef(assignment.progress_percentage || 0)
+  const [showNotes, setShowNotes] = useState(false)   // preview only
+  const savedPct = useRef(assignment?.progress_percentage || 0)
   const isDone = status === 'completed'
 
   useEffect(() => {
+    if (isPreview) return undefined   // preview: no loading, no start date, no progress
+    const course = assignment.course
     let cancelled = false
     loadSlides(course.id)
       .then(rows => {
@@ -443,7 +442,7 @@ function CourseViewer({ assignment, onClose }) {
         .catch(e => { if (!cancelled) setError(e.message) })
     }
     return () => { cancelled = true }
-  }, [assignment, course])
+  }, [assignment, isPreview])
 
   const total = slides?.length || 0
   const slide = slides?.[index]
@@ -453,7 +452,7 @@ function CourseViewer({ assignment, onClose }) {
     if (!total) return
     const next = Math.min(Math.max(i, 0), total - 1)
     setIndex(next)
-    if (isDone) return
+    if (isDone || isPreview) return
     const pct = progressPercent(next, total)
     if (pct > savedPct.current && pct < 100) {
       savedPct.current = pct
@@ -462,6 +461,7 @@ function CourseViewer({ assignment, onClose }) {
   }
 
   async function finish() {
+    if (isPreview) { onClose(); return }
     // QUIZ GATE: when the quiz stage is added, require a passing quiz result here
     // before finishAssignment() marks the training completed.
     setFinishing(true); setError(null)
@@ -493,9 +493,19 @@ function CourseViewer({ assignment, onClose }) {
       <div style={{ display:'flex', alignItems:'center', gap:'12px', padding:'14px 20px', borderBottom:'1px solid var(--border)', background:'var(--bg-card)' }}>
         <div style={{ flex:1, minWidth:0 }}>
           <div style={{ fontFamily:'var(--font-display)', fontSize:'18px', letterSpacing:'1.5px', color:'var(--text-primary)', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>{course?.title}</div>
-          <div style={{ fontSize:'12px', color:'var(--text-muted)' }}>{total > 0 ? `Slide ${index + 1} of ${total}` : 'Loading...'}{isDone ? ' · Completed' : ''}</div>
+          <div style={{ fontSize:'12px', color:'var(--text-muted)' }}>{total > 0 ? `Slide ${index + 1} of ${total}` : isPreview ? 'No slides' : 'Loading...'}{isDone ? ' · Completed' : ''}</div>
         </div>
-        <button style={s.closeBtn} onClick={onClose} aria-label="Close course"><Icon name="x" size={20} /></button>
+        {isPreview ? (
+          <>
+            <span style={{ ...s.pill, background:'var(--accent-bg)', color:'var(--accent)', border:'1px solid var(--accent-border)' }}>PREVIEW</span>
+            <label style={{ display:'inline-flex', alignItems:'center', gap:'6px', fontSize:'12px', color:'var(--text-secondary)', cursor:'pointer', whiteSpace:'nowrap' }}>
+              <input type="checkbox" checked={showNotes} onChange={e => setShowNotes(e.target.checked)} />Show speaker notes
+            </label>
+            <button style={{ ...s.ghostBtn, height:'36px', fontSize:'12px', padding:'0 14px' }} onClick={onClose}><Icon name="x" size={14} />EXIT</button>
+          </>
+        ) : (
+          <button style={s.closeBtn} onClick={onClose} aria-label="Close course"><Icon name="x" size={20} /></button>
+        )}
       </div>
       <div style={{ height:'6px', background:'var(--border)' }} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
         <div style={{ height:'100%', width:`${pct}%`, background: isDone ? 'var(--color-success)' : 'var(--accent)', transition:'width 200ms ease' }} />
@@ -510,7 +520,13 @@ function CourseViewer({ assignment, onClose }) {
             <>
               <h2 style={{ fontFamily:'var(--font-display)', fontSize:'30px', letterSpacing:'1.5px', color:'var(--text-primary)', margin:'0 0 20px', lineHeight:1.15 }}>{slide.title}</h2>
               <SlideBody text={slide.body} />
-              {/* Speaker notes are for presenters only and are never shown to trainees. */}
+              {/* Speaker notes are for presenters only and are never shown to trainees; the designer can show them in preview. */}
+              {isPreview && showNotes && (
+                <div style={{ marginTop:'28px', padding:'14px 16px', border:'1px dashed var(--border)', borderRadius:'var(--radius-sm)', background:'var(--bg-surface)' }}>
+                  <div style={{ fontSize:'11px', fontFamily:'var(--font-condensed)', letterSpacing:'1px', color:'var(--text-muted)', marginBottom:'6px' }}>SPEAKER NOTES (NOT SHOWN TO TRAINEES)</div>
+                  {slide.speaker_notes ? <SlideBody text={slide.speaker_notes} /> : <div style={{ fontSize:'13px', color:'var(--text-muted)' }}>No speaker notes for this slide.</div>}
+                </div>
+              )}
             </>
           )}
           {isDone && isLast && <div style={{ marginTop:'24px', padding:'14px 16px', borderRadius:'var(--radius-sm)', background:'var(--color-success-bg)', color:'var(--color-success)', fontSize:'14px' }}>Training completed. You can review the slides any time.</div>}
@@ -520,7 +536,9 @@ function CourseViewer({ assignment, onClose }) {
       <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:'12px', padding:'14px 20px', borderTop:'1px solid var(--border)', background:'var(--bg-card)' }}>
         <button style={{ ...navBtn, opacity: index === 0 ? 0.5 : 1 }} onClick={() => goTo(index - 1)} disabled={index === 0}><Icon name="chevron-left" size={16} />BACK</button>
         <div style={{ fontSize:'12px', color:'var(--text-muted)' }}>{total > 0 ? `${index + 1} / ${total}` : ''}</div>
-        {isLast && !isDone
+        {isLast && isPreview
+          ? <button style={{ ...s.saveBtn, height:'46px', minWidth:'110px', justifyContent:'center' }} onClick={onClose}>EXIT PREVIEW</button>
+          : isLast && !isDone
           ? <button style={{ ...s.saveBtn, height:'46px', minWidth:'110px', justifyContent:'center', opacity: finishing ? 0.6 : 1 }} onClick={finish} disabled={finishing}><Icon name="check-circle" size={16} />{finishing ? 'SAVING...' : 'FINISH'}</button>
           : isLast && isDone
             ? <button style={{ ...s.saveBtn, height:'46px', minWidth:'110px', justifyContent:'center' }} onClick={onClose}>CLOSE</button>
@@ -548,6 +566,7 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
   const [questions, setQuestions] = useState([])
   const [saving, setSaving]       = useState(false)
   const [saveError, setSaveError] = useState(null)
+  const [previewing, setPreviewing] = useState(false)   // full-screen preview of the unsaved slides
   const [aiTopic, setAiTopic]     = useState('')
   const [aiDuration, setAiDuration] = useState(() => String(course?.duration_minutes || 30))
   const [aiGenerating, setAiGenerating] = useState(false)
@@ -631,6 +650,7 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
   const smallBtn = { background:'transparent', border:'1px solid var(--border)', borderRadius:'var(--radius-sm)', color:'var(--text-secondary)', cursor:'pointer', minWidth:'32px', height:'32px', display:'inline-flex', alignItems:'center', justifyContent:'center' }
 
   return (
+    <>
     <div style={s.overlay} onClick={e => { if(e.target===e.currentTarget) onClose() }}>
       <div style={{ ...s.modal, maxWidth:'760px' }}>
         <div style={s.mHead}>
@@ -743,10 +763,14 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
           <button style={{ ...s.saveBtn, opacity:(!form.title.trim()||saving||!slides)?0.6:1 }} onClick={save} disabled={!form.title.trim()||saving||!slides}>
             <Icon name="save" size={14} />{saving?'SAVING...':'SAVE COURSE'}
           </button>
+          <button style={{ ...s.ghostBtn, opacity: slides ? 1 : 0.6 }} onClick={() => setPreviewing(true)} disabled={!slides}><Icon name="eye" size={14} />PREVIEW</button>
           <button style={s.ghostBtn} onClick={onClose}>CANCEL</button>
         </div>
       </div>
     </div>
+    {/* Rendered outside the modal so the full-screen viewer is not clipped by it. Nothing is saved in preview. */}
+    {previewing && <CourseViewer preview={{ title: form.title.trim() || 'Untitled course', slides: slidesForSave(slides || []) }} onClose={() => setPreviewing(false)} />}
+    </>
   )
 }
 

@@ -6,8 +6,8 @@ import { dbErrorMessage } from './dbErrors'
 // Database access for slide-based training. Every function returns or throws
 // the real error message; nothing fails silently.
 
-// Assignment status values used by the app.
-export const ASSIGNMENT_STATUS = { ASSIGNED: 'pending', STARTED: 'in_progress', COMPLETED: 'completed', OVERDUE: 'overdue' }
+import { ASSIGNMENT_STATUS } from './trainingStatus'
+export { ASSIGNMENT_STATUS }
 
 const SLIDE_COLUMNS = 'id,course_id,position,title,body,speaker_notes,image_path,video_path,video_url'
 
