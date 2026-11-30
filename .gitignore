@@ -28,3 +28,6 @@ dist-ssr
 
 # Supabase CLI local state
 supabase/.temp/
+
+# Local contract drafts (tracked files here stay tracked)
+docs/contracts/
