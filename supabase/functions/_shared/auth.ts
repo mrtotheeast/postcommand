@@ -183,13 +183,19 @@ export function isEmail(v: unknown): v is string {
   return typeof v === 'string' && v.length <= 254 && EMAIL_RE.test(v.trim())
 }
 
-// Redirect URLs passed to Stripe must point back to the app.
+// Redirect URLs passed to Stripe must point back to the app: production, local dev,
+// or this project's Vercel preview deployments (https://postcommand-<9-char id>-officer-ready.vercel.app).
+// The id is fixed-length so another team whose name ends in "-officer-ready" cannot
+// match. No other vercel.app host (including branch aliases) is accepted.
 const ALLOWED_ORIGINS = ['https://postcommand.app', 'https://www.postcommand.app', 'http://localhost:5173']
+const PREVIEW_HOST = /^postcommand-[a-z0-9]{9}-officer-ready\.vercel\.app$/
 export function allowedUrl(value: unknown): string | null {
   if (typeof value !== 'string' || !value) return null
   try {
     const u = new URL(value)
-    return ALLOWED_ORIGINS.includes(u.origin) ? u.toString() : null
+    if (ALLOWED_ORIGINS.includes(u.origin)) return u.toString()
+    if (u.protocol === 'https:' && !u.port && !u.username && !u.password && PREVIEW_HOST.test(u.hostname)) return u.toString()
+    return null
   } catch { return null }
 }
 export const APP_ORIGIN = 'https://postcommand.app'
