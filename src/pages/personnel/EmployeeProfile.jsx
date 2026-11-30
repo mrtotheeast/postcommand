@@ -642,7 +642,7 @@ export default function EmployeeProfile({ emp: listEmp, allEmployees, activeTab,
           )}
           {activeTab === 'overview' && detail && <OverviewTab emp={detail} canViewSensitive={canViewSensitive} canEdit={canEdit} onRefresh={onRefresh} onEdit={()=>setEditing(true)} viewerProfile={profile}/>}
           {activeTab === 'credentials' && <CredentialsTab emp={emp} canEdit={canEdit}/>}
-          {activeTab === 'training'    && <TrainingTab emp={emp} canEdit={canEdit}/>}
+          {activeTab === 'training'    && <TrainingTab emp={emp}/>}
           {activeTab === 'documents' && canDocs && <DocumentsTab emp={emp} canEdit={canEdit}/>}
           {activeTab === 'pto'         && <PTOTab emp={emp} canEdit={canEdit}/>}
           {activeTab === 'uniforms'    && <UniformsTab emp={emp} canEdit={canEdit}/>}
@@ -666,7 +666,9 @@ const ASSIGN_STATUS_META = {
   pending:      { bg:'var(--border)',              color:'var(--text-muted)',    label:'Pending' },
 }
 
-function TrainingTab({ emp, canEdit }) {
+function TrainingTab({ emp }) {
+  // Assigning needs training.manage (sergeant and up by default), not Personnel edit rights.
+  const canAssign = usePermission('training.manage')
   const [assignments, setAssignments] = useState([])
   const [courses, setCourses]         = useState([])
   const [loading, setLoading]         = useState(true)
@@ -722,10 +724,10 @@ function TrainingTab({ emp, canEdit }) {
             </div>
           )}
         </div>
-        {canEdit && <button onClick={()=>setShowAssign(true)} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent)',color:'var(--text-inverse)',border:'none',borderRadius:'var(--radius-sm)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,letterSpacing:'1px',cursor:'pointer'}}><Icon name="plus" size={13}/>ASSIGN TRAINING</button>}
+        {canAssign && <button onClick={()=>setShowAssign(true)} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent)',color:'var(--text-inverse)',border:'none',borderRadius:'var(--radius-sm)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,letterSpacing:'1px',cursor:'pointer'}}><Icon name="plus" size={13}/>ASSIGN TRAINING</button>}
       </div>
 
-      {showAssign && (
+      {canAssign && showAssign && (
         <div style={{background:'var(--bg-surface)',border:'1px solid var(--border)',borderRadius:'var(--radius-md)',padding:'14px',marginBottom:'14px'}}>
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px',marginBottom:'10px'}}>
             <div>

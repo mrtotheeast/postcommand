@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { moveSlide, removeSlide, slidesForSave, slidesFromLegacy, slidesToText, cleanModelText, slidesFromAi, progressPercent, resumeIndex, needsReview } from './trainingSlides'
+import { moveSlide, removeSlide, slidesForSave, slidesForRpc, MAX_SLIDES, slidesFromLegacy, slidesToText, cleanModelText, slidesFromAi, progressPercent, resumeIndex, needsReview } from './trainingSlides'
 
 const S = (t) => ({ key: t, title: t, body: `${t} body`, speaker_notes: '' })
 
@@ -24,6 +24,27 @@ describe('removeSlide / slidesForSave', () => {
     const rows = slidesForSave([S('a'), { title: ' ', body: '' }, S('c')])
     expect(rows.map(r => [r.position, r.title])).toEqual([[1, 'a'], [2, 'c']])
     expect(rows[0].speaker_notes).toBeNull()
+  })
+})
+
+describe('slidesForRpc (replace_training_slides payload)', () => {
+  it('keeps list order, drops empty slides and sends only accepted fields', () => {
+    const payload = slidesForRpc([
+      { key: 'k1', id: 'old-id', course_id: 'c', position: 9, title: ' A ', body: 'a', speaker_notes: '', image_path: 'img.png' },
+      { key: 'k2', title: '', body: '  ' },
+      { key: 'k3', title: 'B', body: 'b', speaker_notes: 'notes' },
+    ])
+    expect(payload).toEqual([
+      { title: 'A', body: 'a', speaker_notes: null, image_path: 'img.png', video_path: null, video_url: null },
+      { title: 'B', body: 'b', speaker_notes: 'notes', image_path: null, video_path: null, video_url: null },
+    ])
+  })
+  it('reflects reordering done in the editor', () => {
+    const list = [{ title: 'first', body: 'x' }, { title: 'second', body: 'y' }]
+    expect(slidesForRpc(moveSlide(list, 1, -1)).map(s => s.title)).toEqual(['second', 'first'])
+  })
+  it('matches the database limit of 60 slides', () => {
+    expect(MAX_SLIDES).toBe(60)
   })
 })
 

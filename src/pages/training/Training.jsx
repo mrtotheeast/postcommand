@@ -72,11 +72,13 @@ export default function Training() {
   const isMobile = window.innerWidth < 640
   const { incrementBadge, clearBadge } = useNotifications()
   const isAdmin = atLeast(profile?.role, 'sergeant')
-  // Course editing needs training.manage; assigning needs employees.edit (the
-  // training_assignment insert policy). The database enforces both.
-  const { can } = usePermissions(['training.manage', 'employees.edit'])
+  // New Course, Edit and Assign all need training.manage (the training_course
+  // policies and the training_assignment can_act_on policy). The database enforces it.
+  const { can } = usePermissions(['training.manage'])
   const canManage = can['training.manage']
-  const canAssign = can['employees.edit']
+  const canAssign = canManage
+  // Library, assignments and stats: sergeant and up, or anyone granted training.manage.
+  const showManager = isAdmin || canManage
   const [tab, setTab]               = useState(isAdmin ? 'library' : 'my')
   const [employee, setEmployee]     = useState(null)
   const [courses, setCourses]       = useState([])
@@ -198,7 +200,7 @@ export default function Training() {
   )
 
   const TABS = [
-    ...(isAdmin ? [{ id:'library', label:'Course Library' }, { id:'assignments', label:`Assignments (${totalAssigned})` }, { id:'leaderboard', label:'Leaderboard' }, { id:'badges', label:'Badges' }, { id:'certificates', label:'Certificates' }, { id:'ai', label:'AI Suggestions' }] : []),
+    ...(showManager ? [{ id:'library', label:'Course Library' }, { id:'assignments', label:`Assignments (${totalAssigned})` }, { id:'leaderboard', label:'Leaderboard' }, { id:'badges', label:'Badges' }, { id:'certificates', label:'Certificates' }, { id:'ai', label:'AI Suggestions' }] : []),
     { id:'my', label:`My Training${myPending > 0 ? ` (${myPending})` : ''}` },
   ]
 
@@ -208,7 +210,7 @@ export default function Training() {
       <h2 style={s.heading}>TRAINING</h2>
       <p style={s.sub}>Build courses, assign training, and track completion.</p>
 
-      {isAdmin && (
+      {showManager && (
         <div style={s.stats}>
           {[
             { label:'Courses',         value:courses.filter(c=>c.status==='active').length, color:'var(--text-primary)' },

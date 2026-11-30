@@ -1,5 +1,5 @@
 import { supabase } from './supabase'
-import { slidesForSave, slidesToText } from './trainingSlides'
+import { slidesForSave, slidesForRpc, slidesToText, MAX_SLIDES } from './trainingSlides'
 import { blankToNull } from './formValues'
 import { dbErrorMessage } from './dbErrors'
 
@@ -17,14 +17,9 @@ export async function loadSlides(courseId) {
   return data || []
 }
 
-// Save the course row, then replace its slides.
-// The app cannot run a database transaction across requests, so slides are
-// replaced as: snapshot old slides -> delete -> insert all new slides in one
-// request. If the insert fails, the old slides are put back and an error is
-// thrown, so a failed save never leaves the course without its slides.
-// (An RPC doing this in one transaction would remove the restore step.)
-// Returns the course id.
+// Save the course row, then replace its slides with one RPC call. Returns the course id.
 export async function saveCourseWithSlides({ course, companyId, employeeId, fields, slides }) {
+  if (slidesForRpc(slides).length > MAX_SLIDES) throw new Error(`A course can have at most ${MAX_SLIDES} slides.`)
   const rows = slidesForSave(slides)
   const now = new Date().toISOString()
   const payload = {
@@ -51,23 +46,11 @@ export async function saveCourseWithSlides({ course, companyId, employeeId, fiel
     courseId = data.id
   }
 
-  const previous = course?.id ? await loadSlides(courseId) : []
-  const { error: delErr } = await supabase.from('training_slide').delete().eq('course_id', courseId)
-  if (delErr) throw new Error(`The course details were saved, but the slides were not changed: ${dbErrorMessage(delErr)}`)
-
-  if (rows.length > 0) {
-    const { error: insErr } = await supabase.from('training_slide').insert(rows.map(r => ({ ...r, company_id: companyId, course_id: courseId, updated_at: now })))
-    if (insErr) {
-      let restored = true
-      if (previous.length > 0) {
-        const { error: restoreErr } = await supabase.from('training_slide').insert(previous.map(p => ({ ...p, company_id: companyId })))
-        restored = !restoreErr
-      }
-      throw new Error(restored
-        ? `The course details were saved, but the slides were not changed: ${dbErrorMessage(insErr)}`
-        : `The slides could not be saved and the previous slides could not be restored. Do not close this form; try saving again. (${dbErrorMessage(insErr)})`)
-    }
-  }
+  // replace_training_slides deletes and re-inserts the course's slides in one
+  // transaction (caller's permissions; positions follow array order), so a
+  // failure leaves the previous slides untouched.
+  const { error: slideErr } = await supabase.rpc('replace_training_slides', { p_course: courseId, p_slides: slidesForRpc(slides) })
+  if (slideErr) throw new Error(`The course details were saved, but the slides were not changed: ${dbErrorMessage(slideErr)}`)
   return courseId
 }
 

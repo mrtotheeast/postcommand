@@ -41,6 +41,16 @@ export function slidesForSave(slides) {
     .map((s, i) => ({ ...s, position: i + 1 }))
 }
 
+// replace_training_slides accepts at most this many slides.
+export const MAX_SLIDES = 60
+
+// p_slides for replace_training_slides: only the fields it accepts, in list
+// order (the function numbers positions 1..n itself), empty slides dropped.
+export function slidesForRpc(slides) {
+  return slidesForSave(slides).map(({ title, body, speaker_notes, image_path, video_path, video_url }) =>
+    ({ title, body, speaker_notes, image_path, video_path, video_url }))
+}
+
 // A course saved before slides existed: show its content as one slide so nothing is lost.
 export function slidesFromLegacy(course) {
   const content = (course?.content || '').trim()
