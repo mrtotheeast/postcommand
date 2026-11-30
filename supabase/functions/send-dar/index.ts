@@ -1,12 +1,11 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
-import { requireCaller, requireCompany, rankLevel, rateLimit, esc, isEmail, HttpError, errorResponse } from '../_shared/auth.ts'
+import { requireCaller, requireCompany, requirePermission, rateLimit, esc, isEmail, HttpError, errorResponse } from '../_shared/auth.ts'
 
 // Sends a Daily Activity Report by email and to in-app recipients.
-// Caller must be signed in, sergeant rank or higher (DAR.jsx creates DARs at
-// sergeant and up), and the DAR must belong to the caller's company.
+// Caller must be signed in with dar.approve, and the DAR must belong to the
+// caller's company.
 // external_emails: at most 10, each a valid address. in_app_recipients:
 // user_profile ids in the caller's company. 30 sends per hour per user.
-const SUPERVISOR_RANK = 3
 const MAX_EXTERNAL = 10
 
 const corsHeaders = {
@@ -20,7 +19,7 @@ serve(async (req) => {
   try {
     const caller = await requireCaller(req)
     const companyId = requireCompany(caller)
-    if ((await rankLevel(caller)) < SUPERVISOR_RANK) throw new HttpError(403, 'Forbidden')
+    await requirePermission(caller, 'dar.approve')
     await rateLimit(caller, 'send-dar', 30, 3600)
 
     const input = await req.json().catch(() => ({}))

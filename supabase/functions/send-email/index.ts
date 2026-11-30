@@ -14,7 +14,9 @@
 //                                 caller's company). Invoice number, amount, due
 //                                 date and PDF come from the invoice row.
 //     timesheet_approved/rejected, pto_approved/denied, schedule_published,
-//     training_assigned           `to` must be an employee of the caller's company
+//     schedule_updated, training_assigned
+//                                 `to` must be an employee of the caller's company;
+//                                 pto_* also need leave.approve, schedule_* need schedule.edit
 //     welcome                     the caller's own email, an employee of the
 //                                 company, or (with clients.edit) a client contact
 //                                 of the company
@@ -27,7 +29,9 @@ import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2'
 
 const INVOICE_PDF_SECONDS = 7 * 24 * 60 * 60
 
-const EMPLOYEE_TYPES = new Set(['timesheet_approved', 'timesheet_rejected', 'pto_approved', 'pto_denied', 'schedule_published', 'training_assigned'])
+const EMPLOYEE_TYPES = new Set(['timesheet_approved', 'timesheet_rejected', 'pto_approved', 'pto_denied', 'schedule_published', 'schedule_updated', 'training_assigned'])
+// Extra permission for some employee notices.
+const TYPE_PERMISSION: Record<string, string> = { pto_approved: 'leave.approve', pto_denied: 'leave.approve', schedule_published: 'schedule.edit', schedule_updated: 'schedule.edit' }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -132,6 +136,8 @@ Deno.serve(async (req) => {
             if (!ok) throw new HttpError(403, 'Recipient not allowed')
             invoice = inv
           } else if (EMPLOYEE_TYPES.has(type)) {
+            const needed = TYPE_PERMISSION[type]
+            if (needed && !(await hasPermission(caller, needed))) throw new HttpError(403, 'Forbidden')
             if (!(await employeeInCompany(admin, companyId, email))) throw new HttpError(403, 'Recipient not allowed')
           } else if (type === 'welcome') {
             const ok = email === caller.email

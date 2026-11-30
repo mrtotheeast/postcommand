@@ -2,10 +2,10 @@
 // Request (unchanged): { title, body, url?, type?, target_employee_id? , target_roles? }
 // company_id in the body is ignored; the caller's company is used.
 //
-// - target_employee_id: only that employee's subscriptions. Allowed when the caller
-//   IS that employee, holds scheduling.publish, or has rank level >= 3 (sergeant,
-//   the level that approves time off in TimeOff.jsx). The employee must be in the
-//   caller's company.
+// - target_employee_id: only that employee's subscriptions; the employee must be in
+//   the caller's company. Allowed when the caller IS that employee, or holds the
+//   permission for the notice type: shift_published / shift_updated -> schedule.edit,
+//   time_off_decision -> leave.approve (any other type: either key).
 // - target_roles: subscriptions of employees in the caller's company whose role is
 //   listed (filtered in the database query).
 // - One of the two is required; company-wide broadcasts are not accepted.
@@ -13,9 +13,10 @@
 // Env: VAPID_PRIVATE_KEY, VAPID_PUBLIC_KEY, VAPID_SUBJECT
 
 import webpush from 'npm:web-push@3.6.7'
-import { requireCaller, requireCompany, hasPermission, rankLevel, rateLimit, HttpError, json, preflight, errorResponse } from '../_shared/auth.ts'
+import { requireCaller, requireCompany, hasPermission, rateLimit, HttpError, json, preflight, errorResponse } from '../_shared/auth.ts'
 
-const SUPERVISOR_RANK = 3 // sergeant
+// Permission needed to push to a single employee, by notice type.
+const TARGET_PERMISSION: Record<string, string> = { shift_published: 'schedule.edit', shift_updated: 'schedule.edit', time_off_decision: 'leave.approve' }
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return preflight()
@@ -43,9 +44,11 @@ Deno.serve(async (req) => {
     if (targetEmployeeId) {
       const { data: target } = await caller.admin.from('employee').select('id').eq('id', targetEmployeeId).eq('company_id', companyId).maybeSingle()
       if (!target) throw new HttpError(404, 'Employee not found')
+      const needed = TARGET_PERMISSION[String(input?.type || '')]
       const allowed = targetEmployeeId === caller.employeeId
-        || await hasPermission(caller, 'scheduling.publish')
-        || (await rankLevel(caller)) >= SUPERVISOR_RANK
+        || (needed
+          ? await hasPermission(caller, needed)
+          : (await hasPermission(caller, 'schedule.edit')) || (await hasPermission(caller, 'leave.approve')))
       if (!allowed) throw new HttpError(403, 'Forbidden')
       query = query.eq('employee_id', targetEmployeeId)
     } else {

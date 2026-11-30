@@ -1,9 +1,8 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
-import { requireCaller, requireCompany, rankLevel, rateLimit, HttpError, errorResponse } from '../_shared/auth.ts'
+import { requireCaller, requireCompany, requirePermission, rateLimit, HttpError, errorResponse } from '../_shared/auth.ts'
 
-// Builds the DAR PDF. Caller must be signed in, sergeant rank or higher (same
-// gate as send-dar / DAR.jsx), and the DAR must belong to the caller's company.
-const SUPERVISOR_RANK = 3
+// Builds the DAR PDF. Caller must be signed in with dar.approve (same as
+// send-dar), and the DAR must belong to the caller's company.
 import { PDFDocument, rgb, StandardFonts } from 'https://esm.sh/pdf-lib@1.17.1'
 
 const corsHeaders = {
@@ -38,7 +37,7 @@ serve(async (req) => {
   try {
     const caller = await requireCaller(req)
     const companyId = requireCompany(caller)
-    if ((await rankLevel(caller)) < SUPERVISOR_RANK) throw new HttpError(403, 'Forbidden')
+    await requirePermission(caller, 'dar.approve')
     await rateLimit(caller, 'generate-dar-pdf', 60, 3600)
 
     const input = await req.json().catch(() => ({}))
