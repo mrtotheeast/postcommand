@@ -11,7 +11,7 @@ import { usePermissions } from '../../hooks/usePermission'
 import { emptySlide, moveSlide, removeSlide, slidesForSave, slidesFromLegacy, slidesFromAi, progressPercent, resumeIndex, needsReview } from '../../lib/trainingSlides'
 import { ASSIGNMENT_STATUSES, ASSIGNMENT_STATUS_META, assignmentStatusMeta as assignStatusMeta, isOpenAssignment } from '../../lib/trainingStatus'
 import { loadSlides, saveCourseWithSlides, assignTraining, startAssignment, saveProgress, finishAssignment, markSlidesDone, loadQuiz, submitQuiz, loadQuizForEdit, generateQuizDraft } from '../../lib/trainingData'
-import { emptyQuizItem, quizItemsFromEdit, quizItemsFromAi, setOption, addOption, removeOption, validateQuizItems, parsePassScore, allAnswered, buildSubmitAnswers, gradeQuizLocally, assignBlockReason, opensAtQuiz, DEFAULT_PASS_SCORE, MAX_QUIZ_ITEMS, MAX_OPTIONS, MIN_OPTIONS } from '../../lib/trainingQuiz'
+import { emptyQuizItem, quizItemsFromEdit, quizItemsFromAi, setOption, addOption, removeOption, validateQuizItems, parsePassScore, allAnswered, buildSubmitAnswers, gradeQuizLocally, explanationsToShow, assignBlockReason, opensAtQuiz, DEFAULT_PASS_SCORE, MAX_QUIZ_ITEMS, MAX_OPTIONS, MIN_OPTIONS } from '../../lib/trainingQuiz'
 
 const COURSE_STATUS  = { draft:'Draft', active:'Active', archived:'Archived' }
 const ASSIGN_STATUS  = Object.fromEntries(ASSIGNMENT_STATUSES.map(k => [k, ASSIGNMENT_STATUS_META[k].label]))
@@ -575,9 +575,9 @@ function CourseViewer({ assignment, preview, onClose }) {
 // { items, passScore } from the editor): graded in the browser, nothing recorded.
 function QuizScreen({ assignmentId, previewQuiz, onPassed, onBackToSlides, onClose }) {
   const isPreview = !!previewQuiz
-  // Quiz shape: { pass_score, items: [{ id, question, options, explanation? }] }
+  // Quiz shape (same as get_training_quiz): { pass_score, items: [{ id, question, options }] }
   const previewData = useMemo(() => isPreview
-    ? { pass_score: previewQuiz.passScore, items: previewQuiz.items.map(it => ({ id: it.key, question: it.question, options: it.options, explanation: it.explanation })) }
+    ? { pass_score: previewQuiz.passScore, items: previewQuiz.items.map(it => ({ id: it.key, question: it.question, options: it.options })) }
     : null, [isPreview, previewQuiz])
   const [loaded, setLoaded] = useState(null)      // real mode, from get_training_quiz
   const [answers, setAnswers] = useState({})
@@ -620,9 +620,9 @@ function QuizScreen({ assignmentId, previewQuiz, onPassed, onBackToSlides, onClo
     }
   }
 
-  const missed = new Map((result?.missed || []).map(m => [m.id, m.explanation]))
-  // Explanations on a pass: the preview has them; the server returns them only if it provides them.
-  const passExplanation = it => it.explanation || result?.explanations?.[it.id] || null
+  const missedIds = new Set((result?.missed || []).map(m => m.id))
+  // Fail: explanations for missed questions only. Pass: every question's explanation.
+  const shown = explanationsToShow(result)
   const box = { background:'var(--bg-card)', border:'1px solid var(--border)', borderRadius:'var(--radius-md)', padding:'16px 18px', marginBottom:'14px' }
   const footBtn = { height:'46px', minWidth:'130px', justifyContent:'center' }
 
@@ -649,8 +649,8 @@ function QuizScreen({ assignmentId, previewQuiz, onPassed, onBackToSlides, onClo
           )}
 
           {items.map((it, qi) => {
-            const wasMissed = result && missed.has(it.id)
-            const explanation = result ? (wasMissed ? missed.get(it.id) : (result.passed ? passExplanation(it) : null)) : null
+            const wasMissed = !!result && missedIds.has(it.id)
+            const explanation = shown.get(it.id) || null
             return (
               <fieldset key={it.id} style={{ ...box, margin:'0 0 14px', borderColor: wasMissed ? 'rgba(224,85,85,0.5)' : 'var(--border)' }} disabled={!!result || submitting}>
                 <legend style={{ padding:0, float:'left', width:'100%', fontSize:'15px', fontWeight:600, color:'var(--text-primary)', lineHeight:1.5, marginBottom:'10px' }}>

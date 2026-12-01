@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   emptyQuizItem, quizItemsFromEdit, quizItemsFromAi, setOption, addOption, removeOption,
   validateQuizItems, quizItemsForRpc, parsePassScore, allAnswered, buildSubmitAnswers,
-  gradeQuizLocally, assignBlockReason, opensAtQuiz, MAX_QUIZ_ITEMS, MAX_OPTIONS, MIN_OPTIONS,
+  gradeQuizLocally, assignBlockReason, opensAtQuiz, quizFromRpc, quizResultFromRpc, explanationsToShow, MAX_QUIZ_ITEMS, MAX_OPTIONS, MIN_OPTIONS,
 } from './trainingQuiz'
 
 const item = (over = {}) => ({ key: over.key || 'k', question: 'Q?', options: ['A', 'B', 'C'], correct_index: 1, explanation: 'Because B.', ...over })
@@ -70,12 +70,13 @@ describe('option editing', () => {
 })
 
 describe('loading and saving', () => {
-  it('quizItemsFromEdit sorts by position and keeps correct_index', () => {
+  it('quizItemsFromEdit keeps array order and correct_index', () => {
     const items = quizItemsFromEdit([
-      { id: 'b', position: 2, question: 'Second', options: ['x', 'y'], correct_index: 0, explanation: null },
-      { id: 'a', position: 1, question: 'First', options: ['x', 'y'], correct_index: 1, explanation: 'e' },
+      { id: 'a', question: 'First', options: ['x', 'y'], correct_index: 1, explanation: 'e' },
+      { id: 'b', question: 'Second', options: ['x', 'y'], correct_index: 0, explanation: null },
     ])
     expect(items.map(i => [i.key, i.question, i.correct_index, i.explanation])).toEqual([['a', 'First', 1, 'e'], ['b', 'Second', 0, '']])
+    expect(quizItemsFromEdit(null)).toEqual([])
   })
   it('quizItemsFromAi cleans text and drops a bad correct_index', () => {
     const items = quizItemsFromAi([
@@ -114,13 +115,17 @@ describe('trainee submit payload', () => {
 
 describe('preview grading', () => {
   const items = [item({ key: 'a', correct_index: 0, explanation: 'ea' }), item({ key: 'b', correct_index: 1, explanation: 'eb' }), item({ key: 'c', correct_index: 2, explanation: 'ec' }), item({ key: 'd', correct_index: 0, explanation: 'ed' })]
-  it('passes at or above the pass mark with no missed list', () => {
-    expect(gradeQuizLocally(items, { a: 0, b: 1, c: 2, d: 1 }, 75)).toEqual({ score: 75, passed: true, correct_count: 3, total: 4, pass_score: 75, missed: [] })
+  it('passes at or above the pass mark with no missed list and every explanation', () => {
+    expect(gradeQuizLocally(items, { a: 0, b: 1, c: 2, d: 1 }, 75)).toEqual({
+      score: 75, passed: true, correct_count: 3, total: 4, pass_score: 75, missed: [],
+      explanations: [{ id: 'a', explanation: 'ea' }, { id: 'b', explanation: 'eb' }, { id: 'c', explanation: 'ec' }, { id: 'd', explanation: 'ed' }],
+    })
   })
   it('fails below the pass mark and lists missed questions with explanations only', () => {
     const r = gradeQuizLocally(items, { a: 0, b: 0, c: 0, d: 0 }, 80)
     expect(r).toMatchObject({ score: 50, passed: false, correct_count: 2, total: 4, pass_score: 80 })
     expect(r.missed).toEqual([{ id: 'b', explanation: 'eb' }, { id: 'c', explanation: 'ec' }])
+    expect(r.explanations).toEqual([])
     expect(JSON.stringify(r)).not.toMatch(/correct_index/)
   })
   it('an empty quiz never passes', () => {
@@ -153,5 +158,32 @@ describe('opensAtQuiz (resume)', () => {
     expect(opensAtQuiz({ status: 'completed', progress_percentage: 100 }, { requires_quiz: true })).toBe(false)
     expect(opensAtQuiz({ status: 'in_progress', progress_percentage: 99 }, { requires_quiz: true })).toBe(false)
     expect(opensAtQuiz({ status: 'in_progress', progress_percentage: 100 }, { requires_quiz: false })).toBe(false)
+  })
+})
+
+describe('RPC result shapes', () => {
+  it('quizFromRpc reads { pass_score, items: [{ id, question, options }] } and ignores anything else', () => {
+    const q = quizFromRpc({ pass_score: 80, items: [{ id: 'q1', question: 'Q', options: ['a', 'b'], correct_index: 1, explanation: 'x' }] })
+    expect(q).toEqual({ pass_score: 80, items: [{ id: 'q1', question: 'Q', options: ['a', 'b'] }] })
+  })
+  it('quizFromRpc falls back to an empty quiz', () => {
+    expect(quizFromRpc(null)).toEqual({ pass_score: null, items: [] })
+  })
+  const pass = { score: 100, passed: true, correct_count: 2, total: 2, pass_score: 80, missed: [], explanations: [{ id: 'q1', explanation: 'e1' }, { id: 'q2', explanation: 'e2' }] }
+  const fail = { score: 50, passed: false, correct_count: 1, total: 2, pass_score: 80, missed: [{ id: 'q2', explanation: 'e2' }], explanations: [] }
+  it('quizResultFromRpc keeps the documented fields', () => {
+    expect(quizResultFromRpc(pass)).toEqual(pass)
+    expect(quizResultFromRpc(fail)).toEqual(fail)
+  })
+  it('quizResultFromRpc treats missing lists as empty and passed as strictly true', () => {
+    expect(quizResultFromRpc({ score: 90, passed: 'yes' })).toMatchObject({ passed: false, missed: [], explanations: [] })
+  })
+  it('explanationsToShow: every question on a pass, only missed ones on a fail', () => {
+    expect([...explanationsToShow(quizResultFromRpc(pass)).entries()]).toEqual([['q1', 'e1'], ['q2', 'e2']])
+    expect([...explanationsToShow(quizResultFromRpc(fail)).entries()]).toEqual([['q2', 'e2']])
+    expect(explanationsToShow(null).size).toBe(0)
+  })
+  it('a fail result carries no correct answers', () => {
+    expect(JSON.stringify(quizResultFromRpc({ ...fail, correct_answers: { q2: 0 } }))).not.toMatch(/correct_answers|correct_index/)
   })
 })

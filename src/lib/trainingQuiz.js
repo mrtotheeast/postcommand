@@ -19,11 +19,9 @@ export function emptyQuizItem() {
   return { key: newKey(), question: '', options: ['', '', '', ''], correct_index: null, explanation: '' }
 }
 
-// Editor items from get_training_quiz_for_edit rows (sorted by position when present).
+// Editor items from get_training_quiz_for_edit (a plain array, already in quiz order).
 export function quizItemsFromEdit(rows) {
   return (Array.isArray(rows) ? rows : [])
-    .slice()
-    .sort((a, b) => (a?.position ?? 0) - (b?.position ?? 0))
     .map(r => ({
       key: r.id || newKey(),
       question: r.question || '',
@@ -128,7 +126,44 @@ export function gradeQuizLocally(items, answers, passScore) {
   const score = total ? Math.round((correct / total) * 100) : 0
   const pass = passScore ?? DEFAULT_PASS_SCORE
   const passed = total > 0 && score >= pass
-  return { score, passed, correct_count: correct, total, pass_score: pass, missed: passed ? [] : missed }
+  return {
+    score, passed, correct_count: correct, total, pass_score: pass,
+    missed: passed ? [] : missed,
+    explanations: passed ? list.map(it => ({ id: it.key, explanation: it.explanation || '' })) : [],
+  }
+}
+
+// get_training_quiz -> { pass_score, items: [{ id, question, options }] }.
+// Missing pieces become safe empties; nothing else is read.
+export function quizFromRpc(data) {
+  const items = Array.isArray(data?.items) ? data.items : []
+  return {
+    pass_score: Number.isFinite(data?.pass_score) ? data.pass_score : null,
+    items: items.map(it => ({ id: it.id, question: it.question || '', options: Array.isArray(it.options) ? it.options : [] })),
+  }
+}
+
+// submit_training_quiz result. `missed` (fail) and `explanations` (pass) are
+// [{ id, explanation }] lists; missing lists become empty.
+export function quizResultFromRpc(data) {
+  const list = v => (Array.isArray(v) ? v : []).filter(x => x && x.id).map(x => ({ id: x.id, explanation: x.explanation || '' }))
+  return {
+    score: Number(data?.score) || 0,
+    passed: data?.passed === true,
+    correct_count: Number(data?.correct_count) || 0,
+    total: Number(data?.total) || 0,
+    pass_score: data?.pass_score ?? null,
+    missed: list(data?.missed),
+    explanations: list(data?.explanations),
+  }
+}
+
+// Explanation to show under each question after submitting: on a fail only the
+// missed questions, on a pass every question (from `explanations`).
+export function explanationsToShow(result) {
+  if (!result) return new Map()
+  const source = result.passed ? result.explanations : result.missed
+  return new Map((source || []).filter(x => x.explanation).map(x => [x.id, x.explanation]))
 }
 
 // Whether a course may be assigned. quizCount is the saved question count, or

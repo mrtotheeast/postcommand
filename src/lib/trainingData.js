@@ -1,6 +1,6 @@
 import { supabase } from './supabase'
 import { slidesForSave, slidesForRpc, slidesToText, MAX_SLIDES } from './trainingSlides'
-import { quizItemsForRpc, validateQuizItems, parsePassScore, DEFAULT_PASS_SCORE } from './trainingQuiz'
+import { quizItemsForRpc, validateQuizItems, parsePassScore, DEFAULT_PASS_SCORE, quizFromRpc, quizResultFromRpc } from './trainingQuiz'
 import { blankToNull } from './formValues'
 import { dbErrorMessage } from './dbErrors'
 
@@ -72,32 +72,29 @@ export async function saveCourseWithSlides({ course, companyId, employeeId, fiel
   return courseId
 }
 
-// RPC results may come back as one JSON value or a one-row array; unwrap either.
-function single(data) {
-  return Array.isArray(data) && data.length === 1 && !Array.isArray(data[0]) && data[0]?.items !== undefined ? data[0] : data
-}
-
 // Designer: the saved quiz WITH correct answers (training.manage only).
+// Returns a plain array of { id, question, options, correct_index, explanation }.
 export async function loadQuizForEdit(courseId) {
   const { data, error } = await supabase.rpc('get_training_quiz_for_edit', { p_course: courseId })
   if (error) throw new Error(dbErrorMessage(error, { fallback: 'Could not load the quiz.' }))
-  const d = single(data)
-  return Array.isArray(d) ? d : (Array.isArray(d?.items) ? d.items : [])
+  return Array.isArray(data) ? data : []
 }
 
 // Trainee: the quiz for their own assignment, without answers.
+// Returns { pass_score, items: [{ id, question, options }] }.
 export async function loadQuiz(assignmentId) {
   const { data, error } = await supabase.rpc('get_training_quiz', { p_assignment: assignmentId })
   if (error) throw new Error(dbErrorMessage(error, { fallback: 'Could not load the quiz.' }))
-  const d = single(data)
-  return { pass_score: d?.pass_score ?? null, items: Array.isArray(d?.items) ? d.items : [] }
+  return quizFromRpc(data)
 }
 
 // Trainee: graded on the server; a pass completes the assignment.
+// Returns { score, passed, correct_count, total, pass_score, missed, explanations }.
 export async function submitQuiz(assignmentId, answers) {
   const { data, error } = await supabase.rpc('submit_training_quiz', { p_assignment: assignmentId, p_answers: answers })
   if (error) throw new Error(dbErrorMessage(error, { fallback: 'Could not submit the quiz.' }))
-  return single(data)
+  if (!data || typeof data !== 'object') throw new Error('Could not submit the quiz. The server returned no result.')
+  return quizResultFromRpc(data)
 }
 
 // Designer: AI draft of quiz questions for a saved course. Nothing is saved.
