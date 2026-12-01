@@ -169,6 +169,8 @@ export function explanationsToShow(result) {
 // Whether a course may be assigned. quizCount is the saved question count, or
 // null while it is still being checked.
 export function assignBlockReason(course, quizCount) {
+  // A draft course (including one held as draft while its AI quiz is reviewed) cannot be assigned.
+  if (course?.status === 'draft') return 'This course is a draft. Finish it (for a quiz course, review and save the quiz), set it to Active, then assign it.'
   if (needsReview(course)) return 'This course was drafted by AI and must be reviewed before it can be assigned. Open the course, check every slide, and click Mark reviewed.'
   if (course?.requires_quiz) {
     if (quizCount === null || quizCount === undefined) return 'Checking the quiz...'
@@ -180,4 +182,32 @@ export function assignBlockReason(course, quizCount) {
 // My Training: open straight to the quiz when the slides are done but the quiz is not.
 export function opensAtQuiz(assignment, course) {
   return !!course?.requires_quiz && assignment?.status !== 'completed' && Number(assignment?.progress_percentage) >= 100
+}
+
+// "Generate quiz with AI" button. Returns { enabled, reason }; reason is the
+// short line shown next to a disabled button (never left unexplained).
+// Conditions, in order:
+//   saving        - the course is being saved
+//   generating    - a draft is already being written
+//   requiresQuiz  - "Require a quiz to finish" is ticked
+//   courseId      - the course has been saved (the function reads saved data)
+//   hasSavedText  - the SAVED course has slides, content or notes to write from
+//                   (null while its slides are loading)
+//   quizState     - 'loaded' | 'loading' | 'error' (the saved quiz, for edit)
+export function quizGenerateState({ saving, generating, requiresQuiz, courseId, hasSavedText, quizState }) {
+  if (saving) return { enabled: false, reason: 'Saving...' }
+  if (generating) return { enabled: false, reason: 'Generating...' }
+  if (!requiresQuiz) return { enabled: false, reason: 'Quiz not enabled' }
+  if (!courseId) return { enabled: false, reason: 'Save the course first' }
+  if (hasSavedText === null || hasSavedText === undefined) return { enabled: false, reason: 'Loading slides...' }
+  if (!hasSavedText) return { enabled: false, reason: 'Add slides first' }
+  if (quizState === 'loading') return { enabled: false, reason: 'Loading quiz...' }
+  if (quizState === 'error') return { enabled: false, reason: 'The saved quiz could not be loaded' }
+  return { enabled: true, reason: null }
+}
+
+// Line shown in the editor after a draft is generated.
+export function generationNotice(draft) {
+  const n = draft?.items?.length || 0
+  return `Generated ${n} question${n === 1 ? '' : 's'}.${draft?.warning ? ` ${draft.warning}.` : ''}`
 }

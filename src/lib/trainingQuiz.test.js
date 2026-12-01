@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   emptyQuizItem, quizItemsFromEdit, quizItemsFromAi, setOption, addOption, removeOption,
   validateQuizItems, quizItemsForRpc, parsePassScore, allAnswered, buildSubmitAnswers,
-  gradeQuizLocally, assignBlockReason, opensAtQuiz, quizFromRpc, quizResultFromRpc, explanationsToShow, MAX_QUIZ_ITEMS, MAX_OPTIONS, MIN_OPTIONS,
+  gradeQuizLocally, assignBlockReason, opensAtQuiz, quizFromRpc, quizResultFromRpc, explanationsToShow, quizGenerateState, generationNotice, MAX_QUIZ_ITEMS, MAX_OPTIONS, MIN_OPTIONS,
 } from './trainingQuiz'
 
 const item = (over = {}) => ({ key: over.key || 'k', question: 'Q?', options: ['A', 'B', 'C'], correct_index: 1, explanation: 'Because B.', ...over })
@@ -143,6 +143,13 @@ describe('can-assign rule', () => {
   it('waits while the question count is unknown', () => {
     expect(assignBlockReason({ requires_quiz: true }, null)).toBe('Checking the quiz...')
   })
+  it('blocks a Draft course (held as draft until its AI quiz is reviewed and saved)', () => {
+    expect(assignBlockReason({ status: 'draft', requires_quiz: true }, 5)).toMatch(/is a draft/)
+    expect(assignBlockReason({ status: 'draft' }, null)).toMatch(/is a draft/)
+  })
+  it('an unsaved AI quiz does not count: the saved count is 0 until the designer saves', () => {
+    expect(assignBlockReason({ status: 'active', requires_quiz: true }, 0)).toMatch(/no questions/)
+  })
   it('allows a quiz course with questions, and any course without a quiz', () => {
     expect(assignBlockReason({ requires_quiz: true }, 3)).toBeNull()
     expect(assignBlockReason({ requires_quiz: false }, null)).toBeNull()
@@ -185,5 +192,58 @@ describe('RPC result shapes', () => {
   })
   it('a fail result carries no correct answers', () => {
     expect(JSON.stringify(quizResultFromRpc({ ...fail, correct_answers: { q2: 0 } }))).not.toMatch(/correct_answers|correct_index/)
+  })
+})
+
+describe('Generate quiz with AI button', () => {
+  // A saved course with slides and "Require a quiz" ticked.
+  const ready = { saving: false, generating: false, requiresQuiz: true, courseId: 'c1', hasSavedText: true, quizState: 'loaded' }
+
+  it('is enabled for a saved course with slides and a quiz required', () => {
+    expect(quizGenerateState(ready)).toEqual({ enabled: true, reason: null })
+  })
+  it('is enabled for a saved course whose saved quiz is empty', () => {
+    expect(quizGenerateState({ ...ready, quizState: 'loaded' }).enabled).toBe(true)
+  })
+
+  const cases = [
+    ['saving', { saving: true }, 'Saving...'],
+    ['generating', { generating: true }, 'Generating...'],
+    ['quiz not ticked', { requiresQuiz: false }, 'Quiz not enabled'],
+    ['new, unsaved course', { courseId: null }, 'Save the course first'],
+    ['saved course without slides, content or notes', { hasSavedText: false }, 'Add slides first'],
+    ['saved quiz still loading', { quizState: 'loading' }, 'Loading quiz...'],
+    ['saved quiz failed to load', { quizState: 'error' }, 'The saved quiz could not be loaded'],
+  ]
+  for (const [name, change, reason] of cases) {
+    it(`is disabled with a reason when: ${name}`, () => {
+      expect(quizGenerateState({ ...ready, ...change })).toEqual({ enabled: false, reason })
+    })
+  }
+
+  it('is disabled with a reason when: saved slides still loading', () => {
+    expect(quizGenerateState({ ...ready, hasSavedText: null })).toEqual({ enabled: false, reason: 'Loading slides...' })
+  })
+
+  it('a disabled button always has a reason', () => {
+    const flags = [true, false]
+    for (const saving of flags) for (const generating of flags) for (const requiresQuiz of flags)
+      for (const courseId of ['c1', null]) for (const hasSavedText of [true, false, null])
+        for (const quizState of ['loaded', 'loading', 'error']) {
+          const r = quizGenerateState({ saving, generating, requiresQuiz, courseId, hasSavedText, quizState })
+          if (!r.enabled) expect(r.reason).toMatch(/\S/)
+        }
+  })
+
+  it('a new course is not blocked by its (empty) quiz: only by not being saved', () => {
+    expect(quizGenerateState({ ...ready, courseId: null, hasSavedText: false }).reason).toBe('Save the course first')
+  })
+})
+
+describe('generationNotice', () => {
+  it('says how many questions were generated', () => {
+    expect(generationNotice({ items: [1, 2, 3, 4, 5] })).toBe('Generated 5 questions.')
+    expect(generationNotice({ items: [1], warning: 'Only 1 question could be written from this text' }))
+      .toBe('Generated 1 question. Only 1 question could be written from this text.')
   })
 })

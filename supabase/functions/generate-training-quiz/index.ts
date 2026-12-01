@@ -1,7 +1,8 @@
 // AI quiz drafter (Training > Edit Course > Require a quiz > Generate quiz with AI).
 //
 // Request:  { course_id }   (any other field is ignored)
-// Response: { items: [{ question, options: [4 strings], correct_index, explanation }] }
+// Response: { items: [{ question, options: [4 strings], correct_index, explanation }], requested, warning? }
+//   `warning` is set when fewer than 5 good questions could be written from the text.
 //
 // Nothing is saved here. The designer reviews and edits the draft, then the app
 // saves it with replace_training_quiz.
@@ -15,9 +16,10 @@
 //   training_course.content; else training_course.notes (video-only courses)
 // - course text is customer data: it is only placed, delimited, in the user
 //   message, and the model is told not to follow instructions in it
-// - model output is validated: 5 to 10 questions, exactly 4 distinct options,
+// - model output is validated: up to 10 questions, exactly 4 distinct options,
 //   correct_index in range, bounded lengths; URLs, markdown and bracketed
-//   references are stripped
+//   references are stripped. Asks for 5 to 10 (by text length); if the text
+//   only supports fewer, returns those with a warning; none at all is an error.
 // - callers get "Could not generate quiz" on failure; details are logged here only
 // Env: ANTHROPIC_API_KEY
 
@@ -71,23 +73,36 @@ function questionCountFor(text: string): number {
   return Math.min(MAX_QUESTIONS, Math.max(MIN_QUESTIONS, Math.round(words / 150)))
 }
 
+// The model's JSON: an object with "items", or a bare array; code fences allowed.
+// deno-lint-ignore no-explicit-any
+function parseModelJson(text: string): any {
+  const t = text.replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '').trim()
+  try { return JSON.parse(t) } catch { /* fall through */ }
+  const obj = t.match(/\{[\s\S]*\}/)
+  if (obj) { try { return JSON.parse(obj[0]) } catch { /* fall through */ } }
+  const arr = t.match(/\[[\s\S]*\]/)
+  if (arr) return JSON.parse(arr[0])
+  throw new Error('model did not return JSON')
+}
+
 // deno-lint-ignore no-explicit-any
 function validateItems(raw: any, wanted: number) {
-  const list = Array.isArray(raw?.items) ? raw.items : []
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.items) ? raw.items : []
   const items = []
   for (const it of list) {
     const question = cleanModelText(it?.question, LIMITS.question)
     const options = Array.isArray(it?.options) ? it.options.map((o: unknown) => cleanModelText(o, LIMITS.option)) : []
     const explanation = cleanModelText(it?.explanation, LIMITS.explanation)
     const correct = Number(it?.correct_index)
-    if (!question || !explanation) continue
+    if (!question) continue   // explanation is optional; the designer can add one
     if (options.length !== OPTIONS_PER_QUESTION || options.some((o: string) => !o)) continue
     if (new Set(options.map((o: string) => o.toLowerCase())).size !== options.length) continue
     if (!Number.isInteger(correct) || correct < 0 || correct >= options.length) continue
     items.push({ question, options, correct_index: correct, explanation })
     if (items.length === wanted) break
   }
-  if (items.length < MIN_QUESTIONS) throw new Error(`only ${items.length} usable questions`)
+  if (items.length === 0) throw new Error(`no usable questions (model sent ${list.length})`)
+  if (items.length < list.length) console.warn(`[generate-training-quiz] dropped ${list.length - items.length} of ${list.length} questions in validation`)
   return items
 }
 
@@ -144,7 +159,7 @@ Deno.serve(async (req) => {
         system: SYSTEM_PROMPT,
         messages: [{
           role: 'user',
-          content: `Write a quiz of exactly ${wanted} questions from this course text:
+          content: `Write a quiz of ${wanted} questions from this course text. If the text does not support ${wanted} good questions, write as many good ones as it does support (at least 1); never pad with questions the text cannot answer.
 <course_text>
 ${source}
 </course_text>
@@ -166,15 +181,14 @@ correct_index is the 0-based position of the single correct option. Vary where t
       // deno-lint-ignore no-explicit-any
       const textBlock = (message.content as any[]).find(b => b?.type === 'text')
       const text: string = textBlock?.text || ''
-      const jsonMatch = text.match(/\{[\s\S]*\}/)
-      if (!jsonMatch) throw new Error('model did not return JSON')
-      items = validateItems(JSON.parse(jsonMatch[0]), wanted)
+      items = validateItems(parseModelJson(text), wanted)
     } catch (e) {
       console.error('[generate-training-quiz] generation failed:', (e as Error)?.message ?? e)
       return json({ error: GENERIC_ERROR }, 502)
     }
 
-    return json({ items })
+    const warning = items.length < MIN_QUESTIONS ? `Only ${items.length} question${items.length === 1 ? '' : 's'} could be written from this text` : undefined
+    return json({ items, requested: wanted, ...(warning ? { warning } : {}) })
   } catch (err) {
     if (err instanceof HttpError) return errorResponse(err)
     console.error('[generate-training-quiz] unexpected error:', (err as Error)?.message ?? err)

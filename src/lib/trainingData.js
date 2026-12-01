@@ -98,6 +98,7 @@ export async function submitQuiz(assignmentId, answers) {
 }
 
 // Designer: AI draft of quiz questions for a saved course. Nothing is saved.
+// Returns { items, requested, warning } (warning when the text supports fewer than 5).
 export async function generateQuizDraft(courseId) {
   const { data, error } = await supabase.functions.invoke('generate-training-quiz', { body: { course_id: courseId } })
   if (error) {
@@ -106,11 +107,26 @@ export async function generateQuizDraft(courseId) {
     let message = null
     try { message = (await error.context.json())?.error } catch { /* not JSON */ }
     if (status === 429) throw new Error('Too many requests, try again in an hour')
-    if (status === 400 && message) throw new Error(message)
-    throw new Error('Could not generate quiz, try again.')
+    if ((status === 400 || status === 404 || status === 403) && message) throw new Error(message)
+    throw new Error(message ? `${message}, try again.` : 'Could not generate quiz, try again.')
   }
   if (data?.error) throw new Error(data.error)
-  return data?.items || []
+  const items = Array.isArray(data?.items) ? data.items : []
+  if (items.length === 0) throw new Error('Could not generate quiz, try again.')
+  return { items, requested: data?.requested ?? null, warning: data?.warning || null }
+}
+
+// "Draft a quiz with AI when I save": save the course (as draft) and slides
+// first, leaving any saved quiz untouched, THEN ask for a quiz draft. The draft
+// is not saved; the designer reviews it and saves again. A generation failure
+// does not undo the save: returns { courseId, draft: null, error }.
+export async function saveCourseThenDraftQuiz({ course, companyId, employeeId, fields, slides }) {
+  const courseId = await saveCourseWithSlides({ course, companyId, employeeId, fields: { ...fields, requires_quiz: true, status: 'draft' }, slides, quiz: null })
+  try {
+    return { courseId, draft: await generateQuizDraft(courseId), error: null }
+  } catch (e) {
+    return { courseId, draft: null, error: e.message || 'Could not generate quiz, try again.' }
+  }
 }
 
 // Assign a course to employees. Returns { error } with the database message.

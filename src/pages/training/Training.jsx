@@ -8,10 +8,10 @@ import Icon from '../../components/ui/Icon'
 import { emailTrainingAssigned } from '../../lib/email'
 import { EmployeeCombobox } from '../../components/ui/Combobox'
 import { usePermissions } from '../../hooks/usePermission'
-import { emptySlide, moveSlide, removeSlide, slidesForSave, slidesFromLegacy, slidesFromAi, progressPercent, resumeIndex, needsReview } from '../../lib/trainingSlides'
+import { emptySlide, moveSlide, removeSlide, slidesForSave, slidesForRpc, slidesFromLegacy, slidesFromAi, progressPercent, resumeIndex, needsReview } from '../../lib/trainingSlides'
 import { ASSIGNMENT_STATUSES, ASSIGNMENT_STATUS_META, assignmentStatusMeta as assignStatusMeta, isOpenAssignment } from '../../lib/trainingStatus'
-import { loadSlides, saveCourseWithSlides, assignTraining, startAssignment, saveProgress, finishAssignment, markSlidesDone, loadQuiz, submitQuiz, loadQuizForEdit, generateQuizDraft } from '../../lib/trainingData'
-import { emptyQuizItem, quizItemsFromEdit, quizItemsFromAi, setOption, addOption, removeOption, validateQuizItems, parsePassScore, allAnswered, buildSubmitAnswers, gradeQuizLocally, explanationsToShow, assignBlockReason, opensAtQuiz, DEFAULT_PASS_SCORE, MAX_QUIZ_ITEMS, MAX_OPTIONS, MIN_OPTIONS } from '../../lib/trainingQuiz'
+import { loadSlides, saveCourseWithSlides, assignTraining, startAssignment, saveProgress, finishAssignment, markSlidesDone, loadQuiz, submitQuiz, loadQuizForEdit, generateQuizDraft, saveCourseThenDraftQuiz } from '../../lib/trainingData'
+import { quizGenerateState, generationNotice, emptyQuizItem, quizItemsFromEdit, quizItemsFromAi, setOption, addOption, removeOption, validateQuizItems, parsePassScore, allAnswered, buildSubmitAnswers, gradeQuizLocally, explanationsToShow, assignBlockReason, opensAtQuiz, DEFAULT_PASS_SCORE, MAX_QUIZ_ITEMS, MAX_OPTIONS, MIN_OPTIONS } from '../../lib/trainingQuiz'
 
 const COURSE_STATUS  = { draft:'Draft', active:'Active', archived:'Archived' }
 const ASSIGN_STATUS  = Object.fromEntries(ASSIGNMENT_STATUSES.map(k => [k, ASSIGNMENT_STATUS_META[k].label]))
@@ -709,6 +709,18 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
   const [saving, setSaving]       = useState(false)
   const [saveError, setSaveError] = useState(null)
   const [previewing, setPreviewing] = useState(null)   // snapshot { title, slides, quiz } shown full screen
+  // "Draft a quiz with AI when I save" (not stored; runs once, then unticks).
+  const [autoQuiz, setAutoQuiz]   = useState(false)
+  const [quizNotice, setQuizNotice] = useState(null)    // "Generated N questions..."
+  const [saveNotice, setSaveNotice] = useState(null)
+  // Id of the saved course: the prop's, or the new one after a save that keeps the form open.
+  const [savedId, setSavedId]     = useState(course?.id || null)
+  const [savedOnce, setSavedOnce] = useState(false)     // reload the list when the form closes
+  // Whether the SAVED course has text the quiz generator can use (null while loading).
+  const [savedHasText, setSavedHasText] = useState(() => course ? null : false)
+  const [savedSlidesKey, setSavedSlidesKey] = useState(null)   // to spot unsaved slide edits
+  // Status the designer chose, while the course is held as Draft for quiz review.
+  const [heldStatus, setHeldStatus] = useState(null)
   const [aiTopic, setAiTopic]     = useState('')
   const [aiDuration, setAiDuration] = useState(() => String(course?.duration_minutes || 30))
   const [aiGenerating, setAiGenerating] = useState(false)
@@ -726,9 +738,13 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
       .then(rows => {
         if (cancelled) return
         const list = rows.length ? rows.map(r => ({ ...r, key: r.id, speaker_notes: r.speaker_notes || '' })) : slidesFromLegacy(course)
-        setSlides(list.length ? list : [emptySlide()])
+        const shown = list.length ? list : [emptySlide()]
+        setSlides(shown)
+        setSavedSlidesKey(JSON.stringify(slidesForRpc(shown)))
+        setSavedHasText(rows.length > 0 || !!String(course.content || '').trim() || !!String(course.notes || '').trim())
       })
-      .catch(e => { if (!cancelled) { setSaveError(e.message); setSlides([emptySlide()]) } })
+      // Unknown: let the server decide (it answers "Add slides or notes first").
+      .catch(e => { if (!cancelled) { setSaveError(e.message); setSlides([emptySlide()]); setSavedHasText(true) } })
     loadQuizForEdit(course.id)
       .then(rows => { if (!cancelled) setQuiz(quizItemsFromEdit(rows)) })
       .catch(e => { if (!cancelled) setQuizLoadError(e.message) })
@@ -768,14 +784,20 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
   function editQuiz(fn) { setQuiz(prev => fn(prev || [])); setQuizAiDrafted(false) }
   function updateQuizItem(i, fn) { editQuiz(list => list.map((it, j) => j === i ? fn(it) : it)) }
 
+  // Load an AI draft into the editor (not saved) with its "Generated N" line.
+  function showQuizDraft(draft) {
+    const items = quizItemsFromAi(draft.items)
+    if (items.length === 0) { setQuizGenError('Could not generate quiz, try again.'); return }
+    setQuiz(items); setQuizAiDrafted(true)
+    setQuizNotice(generationNotice({ ...draft, items }))
+  }
+
   async function generateQuiz() {
-    if (!course?.id || quizGenerating) return
+    if (!genState.enabled) return
     if (quiz?.length && !window.confirm('Replace the current quiz questions with an AI draft?')) return
-    setQuizGenerating(true); setQuizGenError(null)
+    setQuizGenerating(true); setQuizGenError(null); setQuizNotice(null)
     try {
-      const items = quizItemsFromAi(await generateQuizDraft(course.id))
-      if (items.length === 0) throw new Error('Could not generate quiz, try again.')
-      setQuiz(items); setQuizAiDrafted(true)
+      showQuizDraft(await generateQuizDraft(savedId))
     } catch (e) {
       setQuizGenError(e.message)
     } finally {
@@ -785,16 +807,40 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
 
   const passScoreValid = parsePassScore(form.quiz_pass_score) !== null
   const quizProblems = form.requires_quiz && quiz ? validateQuizItems(quiz) : []
+  const slidesDirty = savedId && slides && savedSlidesKey !== null && JSON.stringify(slidesForRpc(slides)) !== savedSlidesKey
+  const genState = quizGenerateState({
+    saving, generating: quizGenerating, requiresQuiz: form.requires_quiz, courseId: savedId, hasSavedText: savedHasText,
+    quizState: quizLoadError ? 'error' : quiz === null ? 'loading' : 'loaded',
+  })
+  // Closing after a save that kept the form open still refreshes the list.
+  const close = () => (savedOnce ? onSaved() : onClose())
+  const savedCourse = savedId ? { ...(course || {}), id: savedId } : null
 
   async function save() {
     if (!form.title.trim() || !slides) return
     if (slidesForSave(slides).length === 0) { setSaveError('Add at least one slide with a title or text.'); return }
     if (form.requires_quiz && !passScoreValid) { setSaveError('The pass mark must be a whole number from 1 to 100.'); return }
-    if (quizProblems.length) { setSaveError(quizProblems[0].message); return }
-    setSaving(true); setSaveError(null)
+    if (!autoQuiz && quizProblems.length) { setSaveError(quizProblems[0].message); return }
+    setSaving(true); setSaveError(null); setSaveNotice(null)
     try {
+      if (autoQuiz) {
+        // Save course (as Draft) and slides first, then draft a quiz; stay in the form to review it.
+        setQuizGenError(null); setQuizNotice(null)
+        const { courseId, draft, error } = await saveCourseThenDraftQuiz({ course: savedCourse, companyId, employeeId, fields: form, slides })
+        setSavedId(courseId); setSavedOnce(true); setSavedHasText(true); setAutoQuiz(false)
+        setSavedSlidesKey(JSON.stringify(slidesForRpc(slides)))
+        if (form.status !== 'draft') setHeldStatus(form.status)
+        setForm(prev => ({ ...prev, status: 'draft', requires_quiz: true }))
+        if (quiz === null) setQuiz([])
+        if (draft) showQuizDraft(draft)
+        else setQuizGenError(error)
+        setSaveNotice(`Course saved as Draft. Review the quiz below, then click Save Course to store the questions${form.status !== 'draft' ? ` and set the course to ${COURSE_STATUS[form.status]}` : ''}. It cannot be assigned until then.`)
+        return
+      }
+      // Quiz reviewed and saved with at least one question: restore the status chosen before the hold.
+      const status = heldStatus && form.status === 'draft' && quiz?.length ? heldStatus : form.status
       // quiz null (still loading or failed to load): the saved quiz is not touched.
-      await saveCourseWithSlides({ course, companyId, employeeId, fields: form, slides, quiz })
+      await saveCourseWithSlides({ course: savedCourse, companyId, employeeId, fields: { ...form, status }, slides, quiz })
       setQuizAiDrafted(false)
       onSaved()
     } catch (e) {
@@ -809,7 +855,7 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
 
   return (
     <>
-    <div style={s.overlay} onClick={e => { if(e.target===e.currentTarget) onClose() }}>
+    <div style={s.overlay} onClick={e => { if(e.target===e.currentTarget) close() }}>
       <div style={{ ...s.modal, maxWidth:'760px' }}>
         <div style={s.mHead}>
           <div style={s.mTitle}>{course ? 'EDIT COURSE' : 'NEW COURSE'}</div>
@@ -817,7 +863,7 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
             <button style={{ display:'inline-flex', alignItems:'center', gap:'6px', background:'var(--accent-bg)', color:'var(--accent)', border:'1px solid var(--accent-border)', borderRadius:'var(--radius-sm)', padding:'0 12px', height:'36px', fontFamily:'var(--font-condensed)', fontSize:'11px', fontWeight:700, letterSpacing:'1px', cursor:'pointer' }} onClick={()=>setShowAiPanel(p=>!p)}>
               <Icon name="zap" size={12}/>AI GENERATE
             </button>
-            <button style={s.closeBtn} onClick={onClose} aria-label="Close"><Icon name="x" size={18} /></button>
+            <button style={s.closeBtn} onClick={close} aria-label="Close"><Icon name="x" size={18} /></button>
           </div>
         </div>
 
@@ -900,8 +946,12 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
         <div style={s.sectionLbl}>Quiz</div>
         <div style={{ display:'flex', alignItems:'center', gap:'18px', flexWrap:'wrap', marginBottom:'12px' }}>
           <label style={{ display:'inline-flex', alignItems:'center', gap:'8px', fontSize:'13px', color:'var(--text-primary)', cursor:'pointer' }}>
-            <input type="checkbox" checked={form.requires_quiz} onChange={e => setF('requires_quiz', e.target.checked)} style={{ accentColor:'var(--accent)' }} />
+            <input type="checkbox" checked={form.requires_quiz} onChange={e => { setF('requires_quiz', e.target.checked); if (!e.target.checked) setAutoQuiz(false) }} style={{ accentColor:'var(--accent)' }} />
             Require a quiz to finish
+          </label>
+          <label style={{ display:'inline-flex', alignItems:'center', gap:'8px', fontSize:'13px', color:'var(--text-primary)', cursor:'pointer' }}>
+            <input type="checkbox" checked={autoQuiz} onChange={e => { setAutoQuiz(e.target.checked); if (e.target.checked) setF('requires_quiz', true) }} style={{ accentColor:'var(--accent)' }} />
+            Draft a quiz with AI when I save
           </label>
           {form.requires_quiz && (
             <label style={{ display:'inline-flex', alignItems:'center', gap:'8px', fontSize:'13px', color:'var(--text-secondary)' }}>
@@ -916,7 +966,9 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
           <QuizEditor
             items={quiz}
             loadError={quizLoadError}
-            canGenerate={!!course?.id}
+            genState={genState}
+            slidesDirty={!!slidesDirty}
+            notice={quizNotice}
             generating={quizGenerating}
             genError={quizGenError}
             aiDrafted={quizAiDrafted}
@@ -931,10 +983,11 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
         )}
         {!form.requires_quiz && <div style={{ fontSize:'12px', color:'var(--text-muted)', marginBottom:'16px' }}>Without a quiz, Finish on the last slide completes the course.</div>}
 
+        {saveNotice && <div role="status" style={{ background:'var(--color-info-bg)', border:'1px solid var(--border)', borderRadius:'var(--radius-sm)', padding:'10px 14px', fontSize:'13px', color:'var(--text-primary)', marginBottom:'12px' }}>{saveNotice}</div>}
         {saveError && <div role="alert" style={{ background:'var(--color-danger-bg)', border:'1px solid rgba(224,85,85,0.3)', borderRadius:'var(--radius-sm)', padding:'10px 14px', fontSize:'13px', color:'var(--color-danger)', marginBottom:'12px' }}>{saveError}</div>}
         <div style={{ display:'flex', gap:'10px' }}>
           <button style={{ ...s.saveBtn, opacity:(!form.title.trim()||saving||!slides)?0.6:1 }} onClick={save} disabled={!form.title.trim()||saving||!slides}>
-            <Icon name="save" size={14} />{saving?'SAVING...':'SAVE COURSE'}
+            <Icon name="save" size={14} />{saving ? (autoQuiz ? 'SAVING AND DRAFTING QUIZ...' : 'SAVING...') : autoQuiz ? 'SAVE AND DRAFT QUIZ' : 'SAVE COURSE'}
           </button>
           <button style={{ ...s.ghostBtn, opacity: slides ? 1 : 0.6 }} disabled={!slides} onClick={() => setPreviewing({
             title: form.title.trim() || 'Untitled course',
@@ -942,7 +995,7 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
             // Only complete questions can be answered in preview.
             quiz: form.requires_quiz && quiz?.length ? { items: quiz.filter((_, i) => !quizProblems.some(p => p.index === i)), passScore: parsePassScore(form.quiz_pass_score) ?? DEFAULT_PASS_SCORE } : null,
           })}><Icon name="eye" size={14} />PREVIEW</button>
-          <button style={s.ghostBtn} onClick={onClose}>CANCEL</button>
+          <button style={s.ghostBtn} onClick={close}>{savedOnce ? 'CLOSE' : 'CANCEL'}</button>
         </div>
       </div>
     </div>
@@ -954,24 +1007,31 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
 
 // ── Quiz editor (inside the course form) ──────────────────────────────────────
 
-function QuizEditor({ items, loadError, canGenerate, generating, genError, aiDrafted, problems, onGenerate, onAdd, onRemove, onMove, onChange, inputF, inputB, smallBtn }) {
+function QuizEditor({ items, loadError, genState, slidesDirty, notice, generating, genError, aiDrafted, problems, onGenerate, onAdd, onRemove, onMove, onChange, inputF, inputB, smallBtn }) {
   const problemsFor = i => problems.filter(p => p.index === i)
   const quizWide = problems.filter(p => p.index === -1)
+  // The generate button is always shown; when disabled, the reason is shown next to it.
+  const generateBar = (
+    <div style={{ display:'flex', alignItems:'center', gap:'10px', flexWrap:'wrap', marginBottom:'10px' }}>
+      <button style={{ display:'inline-flex', alignItems:'center', gap:'6px', background:'var(--accent-bg)', color:'var(--accent)', border:'1px solid var(--accent-border)', borderRadius:'var(--radius-sm)', padding:'0 12px', height:'34px', fontFamily:'var(--font-condensed)', fontSize:'11px', fontWeight:700, letterSpacing:'1px', cursor: genState.enabled ? 'pointer' : 'default', opacity: genState.enabled ? 1 : 0.6 }}
+        onClick={onGenerate} disabled={!genState.enabled} aria-describedby="quiz-gen-reason">
+        {generating ? <><Icon name="loader" size={12}/>WRITING QUIZ...</> : <><Icon name="zap" size={12}/>GENERATE QUIZ WITH AI</>}
+      </button>
+      <span id="quiz-gen-reason" role="status" style={{ fontSize:'12px', color: genState.enabled ? 'var(--text-muted)' : 'var(--color-warning)' }}>
+        {genState.enabled ? (slidesDirty ? 'Uses the saved slides. Save your slide changes first to include them.' : 'Writes from the saved slides.') : genState.reason}
+      </span>
+    </div>
+  )
   if (loadError) {
-    return <div role="alert" style={{ fontSize:'13px', color:'var(--color-danger)', marginBottom:'16px' }}>Could not load the quiz: {loadError} The saved quiz will not be changed when you save.</div>
+    return <div style={{ marginBottom:'16px' }}>{generateBar}<div role="alert" style={{ fontSize:'13px', color:'var(--color-danger)' }}>Could not load the quiz: {loadError} The saved quiz will not be changed when you save.</div></div>
   }
-  if (items === null) return <div style={{ fontSize:'13px', color:'var(--text-muted)', marginBottom:'14px' }}>Loading quiz...</div>
+  if (items === null) return <div style={{ marginBottom:'14px' }}>{generateBar}<div style={{ fontSize:'13px', color:'var(--text-muted)' }}>Loading quiz...</div></div>
 
   return (
     <div style={{ marginBottom:'16px' }}>
-      <div style={{ display:'flex', alignItems:'center', gap:'10px', flexWrap:'wrap', marginBottom:'10px' }}>
-        <button style={{ display:'inline-flex', alignItems:'center', gap:'6px', background:'var(--accent-bg)', color:'var(--accent)', border:'1px solid var(--accent-border)', borderRadius:'var(--radius-sm)', padding:'0 12px', height:'34px', fontFamily:'var(--font-condensed)', fontSize:'11px', fontWeight:700, letterSpacing:'1px', cursor: canGenerate && !generating ? 'pointer' : 'default', opacity: canGenerate && !generating ? 1 : 0.6 }}
-          onClick={onGenerate} disabled={!canGenerate || generating}>
-          {generating ? <><Icon name="loader" size={12}/>WRITING QUIZ...</> : <><Icon name="zap" size={12}/>GENERATE QUIZ WITH AI</>}
-        </button>
-        <span style={{ fontSize:'11px', color:'var(--text-muted)' }}>{canGenerate ? 'Uses the saved slides, so save slide changes first.' : 'Save the course first.'}</span>
-      </div>
-      {genError && <div role="alert" style={{ fontSize:'12px', color:'var(--color-danger)', marginBottom:'8px' }}>{genError}</div>}
+      {generateBar}
+      {genError && <div role="alert" style={{ fontSize:'12px', color:'var(--color-danger)', marginBottom:'8px' }}>{genError} You can try again with Generate quiz with AI.</div>}
+      {notice && <div role="status" style={{ fontSize:'12px', fontWeight:700, color: /Only \d/.test(notice) ? 'var(--color-warning)' : 'var(--color-success)', marginBottom:'8px' }}>{notice}</div>}
       {aiDrafted && (
         <div role="status" style={{ display:'flex', alignItems:'center', gap:'8px', background:'var(--color-warning-bg)', border:'1px solid rgba(232,148,58,0.45)', borderRadius:'var(--radius-sm)', padding:'8px 12px', marginBottom:'10px', fontSize:'13px', fontWeight:700, color:'var(--text-primary)' }}>
           <Icon name="alert-triangle" size={14} color="var(--color-warning)" />AI-drafted, review before use
