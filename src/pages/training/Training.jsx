@@ -10,7 +10,8 @@ import { EmployeeCombobox } from '../../components/ui/Combobox'
 import { usePermissions } from '../../hooks/usePermission'
 import { emptySlide, moveSlide, removeSlide, slidesForSave, slidesFromLegacy, slidesFromAi, progressPercent, resumeIndex, needsReview } from '../../lib/trainingSlides'
 import { ASSIGNMENT_STATUSES, ASSIGNMENT_STATUS_META, assignmentStatusMeta as assignStatusMeta, isOpenAssignment } from '../../lib/trainingStatus'
-import { loadSlides, saveCourseWithSlides, assignTraining, startAssignment, saveProgress, finishAssignment } from '../../lib/trainingData'
+import { loadSlides, saveCourseWithSlides, assignTraining, startAssignment, saveProgress, finishAssignment, markSlidesDone, loadQuiz, submitQuiz, loadQuizForEdit, generateQuizDraft } from '../../lib/trainingData'
+import { emptyQuizItem, quizItemsFromEdit, quizItemsFromAi, setOption, addOption, removeOption, validateQuizItems, parsePassScore, allAnswered, buildSubmitAnswers, gradeQuizLocally, assignBlockReason, opensAtQuiz, DEFAULT_PASS_SCORE, MAX_QUIZ_ITEMS, MAX_OPTIONS, MIN_OPTIONS } from '../../lib/trainingQuiz'
 
 const COURSE_STATUS  = { draft:'Draft', active:'Active', archived:'Archived' }
 const ASSIGN_STATUS  = Object.fromEntries(ASSIGNMENT_STATUSES.map(k => [k, ASSIGNMENT_STATUS_META[k].label]))
@@ -258,6 +259,7 @@ export default function Training() {
                     </div>
                   )}
                   {needsReview(course) && <div style={{ fontSize:'11px', fontWeight:700, color:'var(--color-warning)' }}>AI-drafted, review before use</div>}
+                  {course.requires_quiz && <div style={{ fontSize:'11px', color:'var(--text-muted)' }}>Quiz required · pass mark {course.quiz_pass_score ?? DEFAULT_PASS_SCORE}%</div>}
                   {canAssign && <button style={{ ...s.addBtn, background:'transparent', color:'var(--accent)', border:'1px dashed var(--accent-border)', height:'34px', fontSize:'11px', padding:'0 12px', marginTop:'4px', alignSelf:'flex-start' }}
                     onClick={e => { e.stopPropagation(); setAssigning(course) }}>
                     <Icon name="user-plus" size={12} />ASSIGN
@@ -331,7 +333,7 @@ function AssignmentsTab({ assignments, courses, empMap, employee, onOpen }) {
               <span style={{ ...s.pill, background:meta.bg, color:meta.color }}>{meta.label}</span>
               {mine && course && a.status !== 'completed' && (
                 <button style={{ ...s.addBtn, height:'34px', fontSize:'11px', padding:'0 12px' }} onClick={() => onOpen({ ...a, course })}>
-                  <Icon name="book-open" size={12} />{a.status === 'in_progress' ? 'CONTINUE' : 'START'}
+                  <Icon name="book-open" size={12} />{opensAtQuiz(a, course) ? 'TAKE QUIZ' : a.status === 'in_progress' ? 'CONTINUE' : 'START'}
                 </button>
               )}
             </div>
@@ -379,7 +381,7 @@ function MyTrainingTab({ assignments, onOpen }) {
             {isDone
               ? <div style={{ fontSize:'12px', color:'var(--color-success)' }}>Completed{a.completion_date ? ` ${new Date(a.completion_date).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}` : ''} · Review</div>
               : <div style={{ ...s.addBtn, justifyContent:'center', height:'36px', fontSize:'12px', padding:'0 14px', background: a.status==='in_progress'?'var(--color-info)':'var(--accent)' }}>
-                  {a.status==='in_progress' ? 'CONTINUE' : 'START'}
+                  {opensAtQuiz(a, a.course) ? 'TAKE QUIZ' : a.status==='in_progress' ? 'CONTINUE' : 'START'}
                 </div>
             }
           </div>
@@ -409,11 +411,14 @@ function SlideBody({ text }) {
 }
 
 // Full-screen slide viewer. With `assignment` it records start, progress and
-// completion for the trainee. With `preview` ({ title, slides }) it shows the
-// designer's unsaved slides and never writes to the database.
+// completion for the trainee. With `preview` ({ title, slides, quiz }) it shows the
+// designer's unsaved slides and quiz and never writes to the database.
 function CourseViewer({ assignment, preview, onClose }) {
   const isPreview = !!preview
   const course = isPreview ? { title: preview.title } : assignment.course
+  // Quiz-required course: finishing the slides opens the quiz; the quiz result completes it.
+  const hasQuiz = isPreview ? (preview.quiz?.items?.length || 0) > 0 : !!course?.requires_quiz
+  const [quizOpen, setQuizOpen] = useState(() => !isPreview && opensAtQuiz(assignment, assignment.course))
   const [slides, setSlides] = useState(() => isPreview ? preview.slides : null)   // null while loading
   const [index, setIndex] = useState(0)
   const [status, setStatus] = useState(isPreview ? null : assignment.status)
@@ -461,13 +466,18 @@ function CourseViewer({ assignment, preview, onClose }) {
   }
 
   async function finish() {
-    if (isPreview) { onClose(); return }
-    // QUIZ GATE: when the quiz stage is added, require a passing quiz result here
-    // before finishAssignment() marks the training completed.
+    if (isPreview) { if (hasQuiz) setQuizOpen(true); else onClose(); return }
     setFinishing(true); setError(null)
     try {
-      await finishAssignment(assignment.id)
-      setStatus('completed')
+      if (hasQuiz) {
+        // Slides done (progress 100); only submit_training_quiz can complete it.
+        await markSlidesDone(assignment.id)
+        savedPct.current = 100
+        setQuizOpen(true)
+      } else {
+        await finishAssignment(assignment.id)
+        setStatus('completed')
+      }
     } catch (e) {
       setError(e.message)
     } finally {
@@ -478,6 +488,7 @@ function CourseViewer({ assignment, preview, onClose }) {
   useEffect(() => {
     function onKey(e) {
       if (e.key === 'Escape') onClose()
+      else if (quizOpen) return
       else if (e.key === 'ArrowRight') goTo(index + 1)
       else if (e.key === 'ArrowLeft') goTo(index - 1)
     }
@@ -493,7 +504,7 @@ function CourseViewer({ assignment, preview, onClose }) {
       <div style={{ display:'flex', alignItems:'center', gap:'12px', padding:'14px 20px', borderBottom:'1px solid var(--border)', background:'var(--bg-card)' }}>
         <div style={{ flex:1, minWidth:0 }}>
           <div style={{ fontFamily:'var(--font-display)', fontSize:'18px', letterSpacing:'1.5px', color:'var(--text-primary)', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>{course?.title}</div>
-          <div style={{ fontSize:'12px', color:'var(--text-muted)' }}>{total > 0 ? `Slide ${index + 1} of ${total}` : isPreview ? 'No slides' : 'Loading...'}{isDone ? ' · Completed' : ''}</div>
+          <div style={{ fontSize:'12px', color:'var(--text-muted)' }}>{quizOpen ? 'Quiz' : total > 0 ? `Slide ${index + 1} of ${total}` : isPreview ? 'No slides' : 'Loading...'}{isDone ? ' · Completed' : ''}</div>
         </div>
         {isPreview ? (
           <>
@@ -511,11 +522,20 @@ function CourseViewer({ assignment, preview, onClose }) {
         <div style={{ height:'100%', width:`${pct}%`, background: isDone ? 'var(--color-success)' : 'var(--accent)', transition:'width 200ms ease' }} />
       </div>
 
+      {quizOpen ? (
+        <QuizScreen
+          assignmentId={isPreview ? null : assignment.id}
+          previewQuiz={isPreview ? preview.quiz : null}
+          onPassed={() => setStatus('completed')}
+          onBackToSlides={() => setQuizOpen(false)}
+          onClose={onClose}
+        />
+      ) : (<>
       <div style={{ flex:1, overflowY:'auto', padding:'32px 20px' }}>
         <div style={{ maxWidth:'760px', margin:'0 auto' }}>
           {error && <div role="alert" style={{ background:'var(--color-danger-bg)', border:'1px solid rgba(224,85,85,0.3)', borderRadius:'var(--radius-sm)', padding:'10px 14px', fontSize:'13px', color:'var(--color-danger)', marginBottom:'18px' }}>{error}</div>}
           {slides === null && <div style={{ color:'var(--text-muted)' }}>Loading course...</div>}
-          {slides && total === 0 && !error && <div style={{ color:'var(--text-muted)' }}>This course has no content yet.</div>}
+          {slides && total === 0 && !error && <div style={{ color:'var(--text-muted)' }}>{isPreview && hasQuiz ? 'No slides yet. You can still preview the quiz.' : 'This course has no content yet.'}</div>}
           {slide && (
             <>
               <h2 style={{ fontFamily:'var(--font-display)', fontSize:'30px', letterSpacing:'1.5px', color:'var(--text-primary)', margin:'0 0 20px', lineHeight:1.15 }}>{slide.title}</h2>
@@ -536,15 +556,129 @@ function CourseViewer({ assignment, preview, onClose }) {
       <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:'12px', padding:'14px 20px', borderTop:'1px solid var(--border)', background:'var(--bg-card)' }}>
         <button style={{ ...navBtn, opacity: index === 0 ? 0.5 : 1 }} onClick={() => goTo(index - 1)} disabled={index === 0}><Icon name="chevron-left" size={16} />BACK</button>
         <div style={{ fontSize:'12px', color:'var(--text-muted)' }}>{total > 0 ? `${index + 1} / ${total}` : ''}</div>
-        {isLast && isPreview
-          ? <button style={{ ...s.saveBtn, height:'46px', minWidth:'110px', justifyContent:'center' }} onClick={onClose}>EXIT PREVIEW</button>
+        {(isLast || (isPreview && total === 0 && hasQuiz)) && isPreview
+          ? <button style={{ ...s.saveBtn, height:'46px', minWidth:'110px', justifyContent:'center' }} onClick={finish}>{hasQuiz ? <><Icon name="check-square" size={16} />TAKE QUIZ</> : 'EXIT PREVIEW'}</button>
           : isLast && !isDone
-          ? <button style={{ ...s.saveBtn, height:'46px', minWidth:'110px', justifyContent:'center', opacity: finishing ? 0.6 : 1 }} onClick={finish} disabled={finishing}><Icon name="check-circle" size={16} />{finishing ? 'SAVING...' : 'FINISH'}</button>
+          ? <button style={{ ...s.saveBtn, height:'46px', minWidth:'110px', justifyContent:'center', opacity: finishing ? 0.6 : 1 }} onClick={finish} disabled={finishing}><Icon name={hasQuiz ? 'check-square' : 'check-circle'} size={16} />{finishing ? 'SAVING...' : hasQuiz ? 'TAKE QUIZ' : 'FINISH'}</button>
           : isLast && isDone
             ? <button style={{ ...s.saveBtn, height:'46px', minWidth:'110px', justifyContent:'center' }} onClick={onClose}>CLOSE</button>
             : <button style={{ ...s.saveBtn, height:'46px', minWidth:'110px', justifyContent:'center', opacity: total === 0 ? 0.5 : 1 }} onClick={() => goTo(index + 1)} disabled={total === 0}>NEXT<Icon name="chevron-right" size={16} /></button>}
       </div>
+      </>)}
     </div>
+  )
+}
+
+// ── Quiz screen (inside the full-screen viewer) ──────────────────────────────
+// Real mode (assignmentId): questions come from get_training_quiz WITHOUT answers
+// and submit_training_quiz grades on the server. Preview mode (previewQuiz =
+// { items, passScore } from the editor): graded in the browser, nothing recorded.
+function QuizScreen({ assignmentId, previewQuiz, onPassed, onBackToSlides, onClose }) {
+  const isPreview = !!previewQuiz
+  // Quiz shape: { pass_score, items: [{ id, question, options, explanation? }] }
+  const previewData = useMemo(() => isPreview
+    ? { pass_score: previewQuiz.passScore, items: previewQuiz.items.map(it => ({ id: it.key, question: it.question, options: it.options, explanation: it.explanation })) }
+    : null, [isPreview, previewQuiz])
+  const [loaded, setLoaded] = useState(null)      // real mode, from get_training_quiz
+  const [answers, setAnswers] = useState({})
+  const [result, setResult] = useState(null)
+  const [error, setError] = useState(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [attempt, setAttempt] = useState(0)       // bump to reload for a retake
+  const quiz = previewData || loaded
+
+  useEffect(() => {
+    if (isPreview) return undefined
+    let cancelled = false
+    loadQuiz(assignmentId)
+      .then(q => { if (!cancelled) setLoaded(q) })
+      .catch(e => { if (!cancelled) setError(e.message) })
+    return () => { cancelled = true }
+  }, [assignmentId, isPreview, attempt])
+
+  function retake() {
+    setAnswers({}); setResult(null); setError(null)
+    if (!isPreview) { setLoaded(null); setAttempt(n => n + 1) }
+  }
+
+  const items = quiz?.items || []
+  const ready = allAnswered(items, answers)
+
+  async function submit() {
+    if (!ready || submitting) return
+    setError(null)
+    if (isPreview) { setResult(gradeQuizLocally(previewQuiz.items, answers, previewQuiz.passScore)); return }
+    setSubmitting(true)
+    try {
+      const r = await submitQuiz(assignmentId, buildSubmitAnswers(items, answers))
+      setResult(r)
+      if (r?.passed) onPassed?.(r)
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const missed = new Map((result?.missed || []).map(m => [m.id, m.explanation]))
+  // Explanations on a pass: the preview has them; the server returns them only if it provides them.
+  const passExplanation = it => it.explanation || result?.explanations?.[it.id] || null
+  const box = { background:'var(--bg-card)', border:'1px solid var(--border)', borderRadius:'var(--radius-md)', padding:'16px 18px', marginBottom:'14px' }
+  const footBtn = { height:'46px', minWidth:'130px', justifyContent:'center' }
+
+  return (
+    <>
+      <div style={{ flex:1, overflowY:'auto', padding:'28px 20px' }}>
+        <div style={{ maxWidth:'760px', margin:'0 auto' }}>
+          {isPreview && <div role="note" style={{ display:'inline-block', marginBottom:'16px', padding:'6px 12px', borderRadius:'var(--radius-sm)', background:'var(--accent-bg)', border:'1px solid var(--accent-border)', color:'var(--accent)', fontSize:'12px', fontWeight:700, letterSpacing:'0.5px' }}>Preview, not recorded</div>}
+          <h2 style={{ fontFamily:'var(--font-display)', fontSize:'28px', letterSpacing:'1.5px', color:'var(--text-primary)', margin:'0 0 6px' }}>QUIZ</h2>
+          {quiz && <div style={{ fontSize:'13px', color:'var(--text-muted)', marginBottom:'20px' }}>{items.length} question{items.length === 1 ? '' : 's'} · Pass mark {quiz.pass_score ?? '—'}%</div>}
+          {error && <div role="alert" style={{ background:'var(--color-danger-bg)', border:'1px solid rgba(224,85,85,0.3)', borderRadius:'var(--radius-sm)', padding:'10px 14px', fontSize:'13px', color:'var(--color-danger)', marginBottom:'18px' }}>{error}</div>}
+          {!quiz && !error && <div style={{ color:'var(--text-muted)' }}>Loading quiz...</div>}
+          {quiz && items.length === 0 && <div style={{ color:'var(--text-muted)' }}>This quiz has no questions yet. Ask your supervisor to add them.</div>}
+
+          {result && (
+            <div role="status" style={{ ...box, background: result.passed ? 'var(--color-success-bg)' : 'var(--color-danger-bg)', borderColor: result.passed ? 'rgba(58,170,106,0.35)' : 'rgba(224,85,85,0.35)' }}>
+              <div style={{ fontFamily:'var(--font-display)', fontSize:'26px', letterSpacing:'1px', color: result.passed ? 'var(--color-success)' : 'var(--color-danger)' }}>{result.score}%</div>
+              <div style={{ fontSize:'14px', color:'var(--text-primary)', marginTop:'4px' }}>
+                {result.passed
+                  ? `Passed. ${result.correct_count} of ${result.total} correct.${isPreview ? '' : ' This training is now complete.'}`
+                  : `Not passed. ${result.correct_count} of ${result.total} correct; the pass mark is ${result.pass_score}%. Review the missed questions and try again.`}
+              </div>
+            </div>
+          )}
+
+          {items.map((it, qi) => {
+            const wasMissed = result && missed.has(it.id)
+            const explanation = result ? (wasMissed ? missed.get(it.id) : (result.passed ? passExplanation(it) : null)) : null
+            return (
+              <fieldset key={it.id} style={{ ...box, margin:'0 0 14px', borderColor: wasMissed ? 'rgba(224,85,85,0.5)' : 'var(--border)' }} disabled={!!result || submitting}>
+                <legend style={{ padding:0, float:'left', width:'100%', fontSize:'15px', fontWeight:600, color:'var(--text-primary)', lineHeight:1.5, marginBottom:'10px' }}>
+                  {qi + 1}. {it.question}
+                  {wasMissed && <span style={{ ...s.pill, marginLeft:'8px', background:'var(--color-danger-bg)', color:'var(--color-danger)' }}>MISSED</span>}
+                </legend>
+                {(it.options || []).map((opt, oi) => (
+                  <label key={oi} style={{ display:'flex', alignItems:'flex-start', gap:'10px', padding:'8px 10px', borderRadius:'var(--radius-sm)', cursor: result ? 'default' : 'pointer', background: answers[it.id] === oi ? 'var(--accent-bg)' : 'transparent', fontSize:'14px', color:'var(--text-primary)', clear:'both' }}>
+                    <input type="radio" name={`q-${it.id}`} checked={answers[it.id] === oi} onChange={() => setAnswers(a => ({ ...a, [it.id]: oi }))} style={{ marginTop:'3px', accentColor:'var(--accent)' }} />
+                    <span>{opt}</span>
+                  </label>
+                ))}
+                {explanation && <div style={{ marginTop:'8px', fontSize:'13px', color:'var(--text-secondary)', lineHeight:1.5 }}>{explanation}</div>}
+              </fieldset>
+            )
+          })}
+        </div>
+      </div>
+
+      <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:'12px', padding:'14px 20px', borderTop:'1px solid var(--border)', background:'var(--bg-card)' }}>
+        <button style={{ ...s.ghostBtn, ...footBtn }} onClick={onBackToSlides}><Icon name="chevron-left" size={16} />SLIDES</button>
+        {result && !result.passed
+          ? <button style={{ ...s.saveBtn, ...footBtn }} onClick={retake}><Icon name="refresh-cw" size={15} />RETAKE</button>
+          : result
+            ? <button style={{ ...s.saveBtn, ...footBtn }} onClick={onClose}>{isPreview ? 'EXIT PREVIEW' : 'CLOSE'}</button>
+            : <button style={{ ...s.saveBtn, ...footBtn, opacity: ready && !submitting ? 1 : 0.5 }} onClick={submit} disabled={!ready || submitting}>{submitting ? 'SUBMITTING...' : 'SUBMIT'}</button>}
+      </div>
+    </>
   )
 }
 
@@ -561,12 +695,20 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
     source: course?.source || 'manual',
     ai_drafted: !!course?.ai_drafted,
     ai_reviewed_at: course?.ai_reviewed_at || null,
+    requires_quiz: !!course?.requires_quiz,
+    quiz_pass_score: String(course?.quiz_pass_score ?? DEFAULT_PASS_SCORE),
   }))
   const [slides, setSlides]       = useState(() => course ? null : [emptySlide()])   // null while loading
-  const [questions, setQuestions] = useState([])
+  // Quiz items in the editor. null while loading; stays null if loading failed,
+  // and then the saved quiz is left untouched on save.
+  const [quiz, setQuiz]           = useState(() => course ? null : [])
+  const [quizLoadError, setQuizLoadError] = useState(null)
+  const [quizAiDrafted, setQuizAiDrafted] = useState(false)   // until the designer edits or saves
+  const [quizGenerating, setQuizGenerating] = useState(false)
+  const [quizGenError, setQuizGenError] = useState(null)
   const [saving, setSaving]       = useState(false)
   const [saveError, setSaveError] = useState(null)
-  const [previewing, setPreviewing] = useState(false)   // full-screen preview of the unsaved slides
+  const [previewing, setPreviewing] = useState(null)   // snapshot { title, slides, quiz } shown full screen
   const [aiTopic, setAiTopic]     = useState('')
   const [aiDuration, setAiDuration] = useState(() => String(course?.duration_minutes || 30))
   const [aiGenerating, setAiGenerating] = useState(false)
@@ -587,7 +729,9 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
         setSlides(list.length ? list : [emptySlide()])
       })
       .catch(e => { if (!cancelled) { setSaveError(e.message); setSlides([emptySlide()]) } })
-    supabase.from('training_quiz_question').select('*').eq('course_id', course.id).order('order_index').then(({data})=>{ if (!cancelled) setQuestions(data||[]) })
+    loadQuizForEdit(course.id)
+      .then(rows => { if (!cancelled) setQuiz(quizItemsFromEdit(rows)) })
+      .catch(e => { if (!cancelled) setQuizLoadError(e.message) })
     return () => { cancelled = true }
   }, [course])
 
@@ -620,24 +764,38 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
 
   function updateSlide(i, field, value) { setSlides(prev => prev.map((sl, j) => j === i ? { ...sl, [field]: value } : sl)) }
 
-  function addQ() { setQuestions(p=>[...p,{_id:Date.now(),question:'',options:['','','',''],correct_answer_index:0,order_index:p.length}]) }
-  function removeQ(idx) { setQuestions(p=>p.filter((_,i)=>i!==idx)) }
-  function setQ(idx,field,val) { setQuestions(p=>{ const n=[...p]; n[idx]={...n[idx],[field]:val}; return n }) }
-  function setOpt(qIdx,oIdx,val) { setQuestions(p=>{ const n=[...p]; const opts=[...n[qIdx].options]; opts[oIdx]=val; n[qIdx]={...n[qIdx],options:opts}; return n }) }
+  // Any edit to the quiz counts as the designer's review of an AI draft.
+  function editQuiz(fn) { setQuiz(prev => fn(prev || [])); setQuizAiDrafted(false) }
+  function updateQuizItem(i, fn) { editQuiz(list => list.map((it, j) => j === i ? fn(it) : it)) }
+
+  async function generateQuiz() {
+    if (!course?.id || quizGenerating) return
+    if (quiz?.length && !window.confirm('Replace the current quiz questions with an AI draft?')) return
+    setQuizGenerating(true); setQuizGenError(null)
+    try {
+      const items = quizItemsFromAi(await generateQuizDraft(course.id))
+      if (items.length === 0) throw new Error('Could not generate quiz, try again.')
+      setQuiz(items); setQuizAiDrafted(true)
+    } catch (e) {
+      setQuizGenError(e.message)
+    } finally {
+      setQuizGenerating(false)
+    }
+  }
+
+  const passScoreValid = parsePassScore(form.quiz_pass_score) !== null
+  const quizProblems = form.requires_quiz && quiz ? validateQuizItems(quiz) : []
 
   async function save() {
     if (!form.title.trim() || !slides) return
     if (slidesForSave(slides).length === 0) { setSaveError('Add at least one slide with a title or text.'); return }
+    if (form.requires_quiz && !passScoreValid) { setSaveError('The pass mark must be a whole number from 1 to 100.'); return }
+    if (quizProblems.length) { setSaveError(quizProblems[0].message); return }
     setSaving(true); setSaveError(null)
     try {
-      const courseId = await saveCourseWithSlides({ course, companyId, employeeId, fields: form, slides })
-      const { error: qDelErr } = await supabase.from('training_quiz_question').delete().eq('course_id', courseId)
-      if (qDelErr) throw new Error(`The course was saved, but the quiz questions were not: ${qDelErr.message}`)
-      const validQs = questions.filter(q=>q.question.trim()&&q.options.some(o=>o.trim()))
-      if (validQs.length > 0) {
-        const { error: qInsErr } = await supabase.from('training_quiz_question').insert(validQs.map((q,i)=>({course_id:courseId,question:q.question.trim(),options:q.options,correct_answer_index:q.correct_answer_index,order_index:i})))
-        if (qInsErr) throw new Error(`The course was saved, but the quiz questions were not: ${qInsErr.message}`)
-      }
+      // quiz null (still loading or failed to load): the saved quiz is not touched.
+      await saveCourseWithSlides({ course, companyId, employeeId, fields: form, slides, quiz })
+      setQuizAiDrafted(false)
       onSaved()
     } catch (e) {
       setSaveError(e.message || 'Could not save the course.')
@@ -739,38 +897,115 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
           </>
         )}
 
-        <div style={s.sectionLbl}>Quiz Questions (optional)</div>
-        {questions.map((q,qi)=>(
-          <div key={q._id||q.id||qi} style={{background:'var(--bg-surface)',borderRadius:'var(--radius-sm)',border:'1px solid var(--border)',padding:'12px',marginBottom:'10px'}}>
-            <div style={{display:'flex',alignItems:'center',gap:'8px',marginBottom:'8px'}}>
-              <input style={{...s.inp,flex:1}} value={q.question} onChange={e=>setQ(qi,'question',e.target.value)} onFocus={inputF} onBlur={inputB} placeholder={`Question ${qi+1}`}/>
-              <button style={{background:'transparent',border:'none',color:'var(--text-muted)',cursor:'pointer',padding:'4px',display:'flex'}} onClick={()=>removeQ(qi)}><Icon name="trash-2" size={13}/></button>
-            </div>
-            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'6px'}}>
-              {q.options.map((opt,oi)=>(
-                <div key={oi} style={{display:'flex',alignItems:'center',gap:'6px'}}>
-                  <input type="radio" checked={q.correct_answer_index===oi} onChange={()=>setQ(qi,'correct_answer_index',oi)} style={{accentColor:'var(--accent)',cursor:'pointer',flexShrink:0}} title="Mark as correct"/>
-                  <input style={{...s.inp,fontSize:'12px',padding:'7px 10px'}} value={opt} onChange={e=>setOpt(qi,oi,e.target.value)} onFocus={inputF} onBlur={inputB} placeholder={`Option ${oi+1}${q.correct_answer_index===oi?' (correct)':''}`}/>
-                </div>
-              ))}
-            </div>
-          </div>
-        ))}
-        <button style={{...s.ghostBtn,height:'34px',fontSize:'11px',padding:'0 14px',marginBottom:'16px',borderStyle:'dashed'}} onClick={addQ}><Icon name="plus" size={12}/>ADD QUESTION</button>
+        <div style={s.sectionLbl}>Quiz</div>
+        <div style={{ display:'flex', alignItems:'center', gap:'18px', flexWrap:'wrap', marginBottom:'12px' }}>
+          <label style={{ display:'inline-flex', alignItems:'center', gap:'8px', fontSize:'13px', color:'var(--text-primary)', cursor:'pointer' }}>
+            <input type="checkbox" checked={form.requires_quiz} onChange={e => setF('requires_quiz', e.target.checked)} style={{ accentColor:'var(--accent)' }} />
+            Require a quiz to finish
+          </label>
+          {form.requires_quiz && (
+            <label style={{ display:'inline-flex', alignItems:'center', gap:'8px', fontSize:'13px', color:'var(--text-secondary)' }}>
+              Pass mark
+              <input style={{ ...s.inp, width:'80px', padding:'7px 10px' }} type="number" min="1" max="100" step="1" inputMode="numeric" value={form.quiz_pass_score} onChange={e => setF('quiz_pass_score', e.target.value)} onFocus={inputF} onBlur={inputB} aria-label="Pass mark (percent)" />
+              %
+            </label>
+          )}
+        </div>
+        {form.requires_quiz && !passScoreValid && <div role="alert" style={{ fontSize:'12px', color:'var(--color-danger)', marginBottom:'8px' }}>The pass mark must be a whole number from 1 to 100.</div>}
+        {form.requires_quiz && (
+          <QuizEditor
+            items={quiz}
+            loadError={quizLoadError}
+            canGenerate={!!course?.id}
+            generating={quizGenerating}
+            genError={quizGenError}
+            aiDrafted={quizAiDrafted}
+            problems={quizProblems}
+            onGenerate={generateQuiz}
+            onAdd={() => editQuiz(list => [...list, emptyQuizItem()])}
+            onRemove={i => editQuiz(list => list.filter((_, j) => j !== i))}
+            onMove={(i, d) => editQuiz(list => moveSlide(list, i, d))}
+            onChange={(i, fn) => updateQuizItem(i, fn)}
+            inputF={inputF} inputB={inputB} smallBtn={smallBtn}
+          />
+        )}
+        {!form.requires_quiz && <div style={{ fontSize:'12px', color:'var(--text-muted)', marginBottom:'16px' }}>Without a quiz, Finish on the last slide completes the course.</div>}
 
         {saveError && <div role="alert" style={{ background:'var(--color-danger-bg)', border:'1px solid rgba(224,85,85,0.3)', borderRadius:'var(--radius-sm)', padding:'10px 14px', fontSize:'13px', color:'var(--color-danger)', marginBottom:'12px' }}>{saveError}</div>}
         <div style={{ display:'flex', gap:'10px' }}>
           <button style={{ ...s.saveBtn, opacity:(!form.title.trim()||saving||!slides)?0.6:1 }} onClick={save} disabled={!form.title.trim()||saving||!slides}>
             <Icon name="save" size={14} />{saving?'SAVING...':'SAVE COURSE'}
           </button>
-          <button style={{ ...s.ghostBtn, opacity: slides ? 1 : 0.6 }} onClick={() => setPreviewing(true)} disabled={!slides}><Icon name="eye" size={14} />PREVIEW</button>
+          <button style={{ ...s.ghostBtn, opacity: slides ? 1 : 0.6 }} disabled={!slides} onClick={() => setPreviewing({
+            title: form.title.trim() || 'Untitled course',
+            slides: slidesForSave(slides || []),
+            // Only complete questions can be answered in preview.
+            quiz: form.requires_quiz && quiz?.length ? { items: quiz.filter((_, i) => !quizProblems.some(p => p.index === i)), passScore: parsePassScore(form.quiz_pass_score) ?? DEFAULT_PASS_SCORE } : null,
+          })}><Icon name="eye" size={14} />PREVIEW</button>
           <button style={s.ghostBtn} onClick={onClose}>CANCEL</button>
         </div>
       </div>
     </div>
     {/* Rendered outside the modal so the full-screen viewer is not clipped by it. Nothing is saved in preview. */}
-    {previewing && <CourseViewer preview={{ title: form.title.trim() || 'Untitled course', slides: slidesForSave(slides || []) }} onClose={() => setPreviewing(false)} />}
+    {previewing && <CourseViewer preview={previewing} onClose={() => setPreviewing(null)} />}
     </>
+  )
+}
+
+// ── Quiz editor (inside the course form) ──────────────────────────────────────
+
+function QuizEditor({ items, loadError, canGenerate, generating, genError, aiDrafted, problems, onGenerate, onAdd, onRemove, onMove, onChange, inputF, inputB, smallBtn }) {
+  const problemsFor = i => problems.filter(p => p.index === i)
+  const quizWide = problems.filter(p => p.index === -1)
+  if (loadError) {
+    return <div role="alert" style={{ fontSize:'13px', color:'var(--color-danger)', marginBottom:'16px' }}>Could not load the quiz: {loadError} The saved quiz will not be changed when you save.</div>
+  }
+  if (items === null) return <div style={{ fontSize:'13px', color:'var(--text-muted)', marginBottom:'14px' }}>Loading quiz...</div>
+
+  return (
+    <div style={{ marginBottom:'16px' }}>
+      <div style={{ display:'flex', alignItems:'center', gap:'10px', flexWrap:'wrap', marginBottom:'10px' }}>
+        <button style={{ display:'inline-flex', alignItems:'center', gap:'6px', background:'var(--accent-bg)', color:'var(--accent)', border:'1px solid var(--accent-border)', borderRadius:'var(--radius-sm)', padding:'0 12px', height:'34px', fontFamily:'var(--font-condensed)', fontSize:'11px', fontWeight:700, letterSpacing:'1px', cursor: canGenerate && !generating ? 'pointer' : 'default', opacity: canGenerate && !generating ? 1 : 0.6 }}
+          onClick={onGenerate} disabled={!canGenerate || generating}>
+          {generating ? <><Icon name="loader" size={12}/>WRITING QUIZ...</> : <><Icon name="zap" size={12}/>GENERATE QUIZ WITH AI</>}
+        </button>
+        <span style={{ fontSize:'11px', color:'var(--text-muted)' }}>{canGenerate ? 'Uses the saved slides, so save slide changes first.' : 'Save the course first.'}</span>
+      </div>
+      {genError && <div role="alert" style={{ fontSize:'12px', color:'var(--color-danger)', marginBottom:'8px' }}>{genError}</div>}
+      {aiDrafted && (
+        <div role="status" style={{ display:'flex', alignItems:'center', gap:'8px', background:'var(--color-warning-bg)', border:'1px solid rgba(232,148,58,0.45)', borderRadius:'var(--radius-sm)', padding:'8px 12px', marginBottom:'10px', fontSize:'13px', fontWeight:700, color:'var(--text-primary)' }}>
+          <Icon name="alert-triangle" size={14} color="var(--color-warning)" />AI-drafted, review before use
+        </div>
+      )}
+      {items.length === 0 && <div style={{ fontSize:'12px', color:'var(--color-warning)', marginBottom:'10px' }}>No questions yet. This course cannot be assigned until the quiz has at least one question.</div>}
+      {quizWide.map(p => <div key={p.message} role="alert" style={{ fontSize:'12px', color:'var(--color-danger)', marginBottom:'8px' }}>{p.message}</div>)}
+
+      {items.map((it, i) => (
+        <div key={it.key} style={{ background:'var(--bg-surface)', borderRadius:'var(--radius-sm)', border:`1px solid ${problemsFor(i).length ? 'rgba(224,85,85,0.45)' : 'var(--border)'}`, padding:'12px', marginBottom:'10px' }}>
+          <div style={{ display:'flex', alignItems:'center', gap:'6px', marginBottom:'8px' }}>
+            <div style={{ flex:1, fontSize:'11px', fontFamily:'var(--font-condensed)', letterSpacing:'1px', color:'var(--text-muted)', textTransform:'uppercase' }}>Question {i + 1}</div>
+            <button style={{ ...smallBtn, opacity: i === 0 ? 0.4 : 1 }} disabled={i === 0} onClick={() => onMove(i, -1)} aria-label={`Move question ${i + 1} up`}><Icon name="chevron-up" size={14}/></button>
+            <button style={{ ...smallBtn, opacity: i === items.length - 1 ? 0.4 : 1 }} disabled={i === items.length - 1} onClick={() => onMove(i, 1)} aria-label={`Move question ${i + 1} down`}><Icon name="chevron-down" size={14}/></button>
+            <button style={{ ...smallBtn, color:'var(--color-danger)' }} onClick={() => onRemove(i)} aria-label={`Delete question ${i + 1}`}><Icon name="trash-2" size={13}/></button>
+          </div>
+          <textarea style={{ ...s.ta, minHeight:'52px', marginBottom:'8px' }} value={it.question} onChange={e => onChange(i, q => ({ ...q, question: e.target.value }))} onFocus={inputF} onBlur={inputB} placeholder="Question" aria-label={`Question ${i + 1} text`} />
+          <div role="radiogroup" aria-label={`Question ${i + 1} correct option`}>
+            {it.options.map((opt, oi) => (
+              <div key={oi} style={{ display:'flex', alignItems:'center', gap:'8px', marginBottom:'6px' }}>
+                <input type="radio" name={`correct-${it.key}`} checked={it.correct_index === oi} onChange={() => onChange(i, q => ({ ...q, correct_index: oi }))} style={{ accentColor:'var(--color-success)', cursor:'pointer', flexShrink:0 }} aria-label={`Option ${oi + 1} is correct`} title="Mark as the correct option" />
+                <input style={{ ...s.inp, fontSize:'13px', padding:'7px 10px', borderColor: it.correct_index === oi ? 'rgba(58,170,106,0.6)' : undefined }} value={opt} onChange={e => onChange(i, q => setOption(q, oi, e.target.value))} onFocus={inputF} onBlur={inputB} placeholder={`Option ${oi + 1}${it.correct_index === oi ? ' (correct)' : ''}`} aria-label={`Question ${i + 1} option ${oi + 1}`} />
+                <button style={{ ...smallBtn, opacity: it.options.length <= MIN_OPTIONS ? 0.4 : 1 }} disabled={it.options.length <= MIN_OPTIONS} onClick={() => onChange(i, q => removeOption(q, oi))} aria-label={`Remove option ${oi + 1}`}><Icon name="x" size={13}/></button>
+              </div>
+            ))}
+          </div>
+          {it.options.length < MAX_OPTIONS && <button style={{ background:'transparent', border:'none', color:'var(--accent)', fontSize:'12px', cursor:'pointer', padding:'2px 0', marginBottom:'6px' }} onClick={() => onChange(i, addOption)}>+ Add option</button>}
+          <textarea style={{ ...s.ta, minHeight:'44px', fontSize:'12px' }} value={it.explanation} onChange={e => onChange(i, q => ({ ...q, explanation: e.target.value }))} onFocus={inputF} onBlur={inputB} placeholder="Explanation (shown to the trainee if they miss this question)" aria-label={`Question ${i + 1} explanation`} />
+          {problemsFor(i).map(p => <div key={p.message} style={{ fontSize:'12px', color:'var(--color-danger)', marginTop:'6px' }}>{p.message}</div>)}
+        </div>
+      ))}
+      <button style={{ ...s.ghostBtn, height:'34px', fontSize:'11px', padding:'0 14px', borderStyle:'dashed', opacity: items.length >= MAX_QUIZ_ITEMS ? 0.5 : 1 }} onClick={onAdd} disabled={items.length >= MAX_QUIZ_ITEMS}><Icon name="plus" size={12}/>ADD QUESTION</button>
+      <div style={{ fontSize:'11px', color:'var(--text-muted)', marginTop:'6px' }}>Pick the correct option with the circle. 2 to 6 options per question, up to {MAX_QUIZ_ITEMS} questions. Trainees never see which option is correct.</div>
+    </div>
   )
 }
 
@@ -835,7 +1070,19 @@ function AssignModal({ course, employees, assignments, companyId, assignedBy, on
   const [saving, setSaving]     = useState(false)
   const [error, setError]       = useState(null)
   const alreadyAssigned = new Set(assignments.filter(a=>a.training_id===course.id).map(a=>a.employee_id))
-  const blocked = needsReview(course)
+  // Quiz-required course: count the saved questions (assigners hold training.manage).
+  const [quizCount, setQuizCount] = useState(null)
+  const [quizCheckError, setQuizCheckError] = useState(null)
+  useEffect(() => {
+    if (!course.requires_quiz) return undefined
+    let cancelled = false
+    loadQuizForEdit(course.id)
+      .then(rows => { if (!cancelled) setQuizCount(rows.length) })
+      .catch(e => { if (!cancelled) setQuizCheckError(e.message) })
+    return () => { cancelled = true }
+  }, [course])
+  const blockReason = quizCheckError ? `Could not check the quiz: ${quizCheckError}` : assignBlockReason(course, quizCount)
+  const blocked = !!blockReason
 
   function toggle(id) { setSelected(prev => prev.includes(id) ? prev.filter(x=>x!==id) : [...prev, id]) }
   function selectAll() { setSelected(employees.filter(e=>!alreadyAssigned.has(e.id)).map(e=>e.id)) }
@@ -872,7 +1119,7 @@ function AssignModal({ course, employees, assignments, companyId, assignedBy, on
         {blocked ? (
           <>
             <div role="alert" style={{ background:'var(--color-warning-bg)', border:'1px solid rgba(232,148,58,0.45)', borderRadius:'var(--radius-sm)', padding:'12px 14px', fontSize:'13px', color:'var(--text-primary)', lineHeight:1.5, marginBottom:'16px' }}>
-              This course was drafted by AI and must be reviewed before it can be assigned. Open the course, check every slide, and click Mark reviewed.
+              {blockReason}
             </div>
             <button style={s.ghostBtn} onClick={onClose}>CLOSE</button>
           </>

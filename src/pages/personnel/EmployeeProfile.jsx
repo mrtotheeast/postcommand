@@ -14,9 +14,9 @@ import { usePermission, usePermissions } from '../../hooks/usePermission'
 import { DOCUMENT_TYPES, MEDICAL_TYPE_HINT, documentTypeLabel, isMedicalType } from '../../config/documentTypes'
 import { BUCKETS, buildPath, uploadFile, SignedLink } from '../../lib/storageFiles'
 import UploadFormatNote from '../../components/ui/UploadFormatNote'
-import { assignTraining } from '../../lib/trainingData'
+import { assignTraining, loadQuizForEdit } from '../../lib/trainingData'
+import { assignBlockReason } from '../../lib/trainingQuiz'
 import { assignmentStatusMeta } from '../../lib/trainingStatus'
-import { needsReview } from '../../lib/trainingSlides'
 
 function friendlyError(err) {
   const msg = err?.message || ''
@@ -678,7 +678,7 @@ function TrainingTab({ emp }) {
     setLoading(true)
     const [{ data: aData }, { data: cData }] = await Promise.all([
       supabase.from('training_assignment').select('*, training_course(title,description)').eq('employee_id', emp.id).order('created_at', {ascending:false}),
-      supabase.from('training_course').select('id,title,ai_drafted,ai_reviewed_at').eq('company_id', emp.company_id).eq('status','active').order('title'),
+      supabase.from('training_course').select('id,title,ai_drafted,ai_reviewed_at,requires_quiz').eq('company_id', emp.company_id).eq('status','active').order('title'),
     ])
     setAssignments(aData||[])
     setCourses(cData||[])
@@ -688,8 +688,15 @@ function TrainingTab({ emp }) {
   async function assign() {
     if (!form.course_id) return
     const course = courses.find(c => c.id === form.course_id)
-    if (needsReview(course)) { setAssignError('This course was drafted by AI and must be reviewed before it can be assigned.'); return }
     setAssigning(true); setAssignError(null)
+    // AI review and, for quiz-required courses, at least one saved question.
+    let quizCount = 0
+    if (course?.requires_quiz) {
+      try { quizCount = (await loadQuizForEdit(course.id)).length }
+      catch (e) { setAssigning(false); setAssignError(`Could not check the quiz: ${e.message}`); return }
+    }
+    const blockReason = assignBlockReason(course, quizCount)
+    if (blockReason) { setAssigning(false); setAssignError(blockReason); return }
     // assigned_by is the signed-in user's own employee record.
     const { data: me } = await supabase.from('employee').select('id').eq('user_id', viewer?.id).eq('company_id', emp.company_id).maybeSingle()
     const { error } = await assignTraining({ companyId:emp.company_id, courseId:form.course_id, employeeIds:[emp.id], assignedBy:me?.id, dueDate:form.due_date })

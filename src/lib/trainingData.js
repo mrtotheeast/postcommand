@@ -1,5 +1,6 @@
 import { supabase } from './supabase'
 import { slidesForSave, slidesForRpc, slidesToText, MAX_SLIDES } from './trainingSlides'
+import { quizItemsForRpc, validateQuizItems, parsePassScore, DEFAULT_PASS_SCORE } from './trainingQuiz'
 import { blankToNull } from './formValues'
 import { dbErrorMessage } from './dbErrors'
 
@@ -17,9 +18,19 @@ export async function loadSlides(courseId) {
   return data || []
 }
 
-// Save the course row, then replace its slides with one RPC call. Returns the course id.
-export async function saveCourseWithSlides({ course, companyId, employeeId, fields, slides }) {
+// Save the course row, replace its slides with one RPC call, then (when the
+// course requires a quiz and `quiz` is given) replace the quiz with one RPC call.
+// Pass quiz = null to leave the saved quiz untouched (e.g. it failed to load).
+// Returns the course id.
+export async function saveCourseWithSlides({ course, companyId, employeeId, fields, slides, quiz = null }) {
   if (slidesForRpc(slides).length > MAX_SLIDES) throw new Error(`A course can have at most ${MAX_SLIDES} slides.`)
+  const requiresQuiz = !!fields.requires_quiz
+  const passScore = requiresQuiz ? parsePassScore(fields.quiz_pass_score) : (parsePassScore(fields.quiz_pass_score) ?? DEFAULT_PASS_SCORE)
+  if (requiresQuiz && passScore === null) throw new Error('The pass mark must be a whole number from 1 to 100.')
+  if (requiresQuiz && quiz) {
+    const problems = validateQuizItems(quiz)
+    if (problems.length) throw new Error(problems[0].message)
+  }
   const rows = slidesForSave(slides)
   const now = new Date().toISOString()
   const payload = {
@@ -33,6 +44,8 @@ export async function saveCourseWithSlides({ course, companyId, employeeId, fiel
     source: fields.source || 'manual',
     ai_drafted: !!fields.ai_drafted,
     ai_reviewed_at: blankToNull(fields.ai_reviewed_at) || null,
+    requires_quiz: requiresQuiz,
+    quiz_pass_score: passScore,
     updated_at: now,
   }
 
@@ -51,7 +64,56 @@ export async function saveCourseWithSlides({ course, companyId, employeeId, fiel
   // failure leaves the previous slides untouched.
   const { error: slideErr } = await supabase.rpc('replace_training_slides', { p_course: courseId, p_slides: slidesForRpc(slides) })
   if (slideErr) throw new Error(`The course details were saved, but the slides were not changed: ${dbErrorMessage(slideErr)}`)
+
+  if (requiresQuiz && quiz) {
+    const { error: quizErr } = await supabase.rpc('replace_training_quiz', { p_course: courseId, p_items: quizItemsForRpc(quiz) })
+    if (quizErr) throw new Error(`The course and slides were saved, but the quiz was not changed: ${dbErrorMessage(quizErr)}`)
+  }
   return courseId
+}
+
+// RPC results may come back as one JSON value or a one-row array; unwrap either.
+function single(data) {
+  return Array.isArray(data) && data.length === 1 && !Array.isArray(data[0]) && data[0]?.items !== undefined ? data[0] : data
+}
+
+// Designer: the saved quiz WITH correct answers (training.manage only).
+export async function loadQuizForEdit(courseId) {
+  const { data, error } = await supabase.rpc('get_training_quiz_for_edit', { p_course: courseId })
+  if (error) throw new Error(dbErrorMessage(error, { fallback: 'Could not load the quiz.' }))
+  const d = single(data)
+  return Array.isArray(d) ? d : (Array.isArray(d?.items) ? d.items : [])
+}
+
+// Trainee: the quiz for their own assignment, without answers.
+export async function loadQuiz(assignmentId) {
+  const { data, error } = await supabase.rpc('get_training_quiz', { p_assignment: assignmentId })
+  if (error) throw new Error(dbErrorMessage(error, { fallback: 'Could not load the quiz.' }))
+  const d = single(data)
+  return { pass_score: d?.pass_score ?? null, items: Array.isArray(d?.items) ? d.items : [] }
+}
+
+// Trainee: graded on the server; a pass completes the assignment.
+export async function submitQuiz(assignmentId, answers) {
+  const { data, error } = await supabase.rpc('submit_training_quiz', { p_assignment: assignmentId, p_answers: answers })
+  if (error) throw new Error(dbErrorMessage(error, { fallback: 'Could not submit the quiz.' }))
+  return single(data)
+}
+
+// Designer: AI draft of quiz questions for a saved course. Nothing is saved.
+export async function generateQuizDraft(courseId) {
+  const { data, error } = await supabase.functions.invoke('generate-training-quiz', { body: { course_id: courseId } })
+  if (error) {
+    // supabase-js puts the HTTP response on error.context for non-2xx replies.
+    const status = error?.context?.status
+    let message = null
+    try { message = (await error.context.json())?.error } catch { /* not JSON */ }
+    if (status === 429) throw new Error('Too many requests, try again in an hour')
+    if (status === 400 && message) throw new Error(message)
+    throw new Error('Could not generate quiz, try again.')
+  }
+  if (data?.error) throw new Error(data.error)
+  return data?.items || []
 }
 
 // Assign a course to employees. Returns { error } with the database message.
@@ -87,6 +149,11 @@ export async function startAssignment(assignment) {
     start_date: assignment.start_date || new Date().toISOString(),
     progress_percentage: assignment.progress_percentage || 0,
   })
+}
+
+// Quiz-required course: the slides are done; the quiz result completes it.
+export async function markSlidesDone(assignmentId) {
+  await updateOwnAssignment(assignmentId, { progress_percentage: 100 })
 }
 
 export async function saveProgress(assignmentId, percent) {
