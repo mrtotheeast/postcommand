@@ -981,7 +981,12 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
             inputF={inputF} inputB={inputB} smallBtn={smallBtn}
           />
         )}
-        {!form.requires_quiz && <div style={{ fontSize:'12px', color:'var(--text-muted)', marginBottom:'16px' }}>Without a quiz, Finish on the last slide completes the course.</div>}
+        {!form.requires_quiz && (
+          <div style={{ marginBottom:'16px' }}>
+            <GenerateQuizBar genState={genState} generating={quizGenerating} slidesDirty={false} onGenerate={generateQuiz} />
+            <div style={{ fontSize:'12px', color:'var(--text-muted)' }}>Without a quiz, Finish on the last slide completes the course. Tick "Require a quiz to finish" to add one.</div>
+          </div>
+        )}
 
         {saveNotice && <div role="status" style={{ background:'var(--color-info-bg)', border:'1px solid var(--border)', borderRadius:'var(--radius-sm)', padding:'10px 14px', fontSize:'13px', color:'var(--text-primary)', marginBottom:'12px' }}>{saveNotice}</div>}
         {saveError && <div role="alert" style={{ background:'var(--color-danger-bg)', border:'1px solid rgba(224,85,85,0.3)', borderRadius:'var(--radius-sm)', padding:'10px 14px', fontSize:'13px', color:'var(--color-danger)', marginBottom:'12px' }}>{saveError}</div>}
@@ -1005,13 +1010,9 @@ function CourseFormModal({ course, companyId, employeeId, onClose, onSaved }) {
   )
 }
 
-// ── Quiz editor (inside the course form) ──────────────────────────────────────
-
-function QuizEditor({ items, loadError, genState, slidesDirty, notice, generating, genError, aiDrafted, problems, onGenerate, onAdd, onRemove, onMove, onChange, inputF, inputB, smallBtn }) {
-  const problemsFor = i => problems.filter(p => p.index === i)
-  const quizWide = problems.filter(p => p.index === -1)
-  // The generate button is always shown; when disabled, the reason is shown next to it.
-  const generateBar = (
+// "Generate quiz with AI" button. When it is disabled the reason is always shown next to it.
+function GenerateQuizBar({ genState, generating, slidesDirty, onGenerate }) {
+  return (
     <div style={{ display:'flex', alignItems:'center', gap:'10px', flexWrap:'wrap', marginBottom:'10px' }}>
       <button style={{ display:'inline-flex', alignItems:'center', gap:'6px', background:'var(--accent-bg)', color:'var(--accent)', border:'1px solid var(--accent-border)', borderRadius:'var(--radius-sm)', padding:'0 12px', height:'34px', fontFamily:'var(--font-condensed)', fontSize:'11px', fontWeight:700, letterSpacing:'1px', cursor: genState.enabled ? 'pointer' : 'default', opacity: genState.enabled ? 1 : 0.6 }}
         onClick={onGenerate} disabled={!genState.enabled} aria-describedby="quiz-gen-reason">
@@ -1022,6 +1023,14 @@ function QuizEditor({ items, loadError, genState, slidesDirty, notice, generatin
       </span>
     </div>
   )
+}
+
+// ── Quiz editor (inside the course form) ──────────────────────────────────────
+
+function QuizEditor({ items, loadError, genState, slidesDirty, notice, generating, genError, aiDrafted, problems, onGenerate, onAdd, onRemove, onMove, onChange, inputF, inputB, smallBtn }) {
+  const problemsFor = i => problems.filter(p => p.index === i)
+  const quizWide = problems.filter(p => p.index === -1)
+  const generateBar = <GenerateQuizBar genState={genState} generating={generating} slidesDirty={slidesDirty} onGenerate={onGenerate} />
   if (loadError) {
     return <div style={{ marginBottom:'16px' }}>{generateBar}<div role="alert" style={{ fontSize:'13px', color:'var(--color-danger)' }}>Could not load the quiz: {loadError} The saved quiz will not be changed when you save.</div></div>
   }
