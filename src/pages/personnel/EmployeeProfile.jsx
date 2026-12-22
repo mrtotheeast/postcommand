@@ -15,6 +15,7 @@ import { DOCUMENT_TYPES, MEDICAL_TYPE_HINT, documentTypeLabel, isMedicalType } f
 import { BUCKETS, buildPath, uploadFile, SignedLink } from '../../lib/storageFiles'
 import UploadFormatNote from '../../components/ui/UploadFormatNote'
 import { assignTraining, loadQuizForEdit } from '../../lib/trainingData'
+import { CREDENTIAL_TYPES, CREDENTIAL_COLUMNS, emptyCredentialForm, typeLabel, validateCredentialForm, credentialFromForm, credentialState, sortCredentials, credentialTitle, isFromHub, canRevoke, safeVerificationUrl, formatDay } from '../../lib/credentials'
 import { assignBlockReason } from '../../lib/trainingQuiz'
 import { assignmentStatusMeta } from '../../lib/trainingStatus'
 
@@ -214,53 +215,63 @@ function PermissionsSection({ emp, viewerProfile, onRefresh }) {
 }
 
 // ── Credentials Tab ───────────────────────────────────────────────────────────
+// Reads and writes the `credential` table (single source of truth). Rows synced
+// from the NPS Hub are labelled and are managed there. Nothing is deleted:
+// staff revoke a credential (status 'revoked'); the table keeps every row.
 
-const CRED_TYPES = ['firearms','guard_card','cpr','first_aid','background_check','taser','pepper_spray','driver_license','other']
+const CRED_PILL = {
+  expired:  { label:'EXPIRED',       bg:'var(--color-danger-bg)',  color:'var(--color-danger)',  border:'rgba(192,57,43,0.3)' },
+  expiring: { label:'EXPIRING SOON', bg:'var(--color-warning-bg)', color:'var(--color-warning)', border:'rgba(232,148,58,0.3)' },
+  revoked:  { label:'REVOKED',       bg:'rgba(130,130,130,0.15)',  color:'var(--text-muted)',    border:'var(--border-subtle)' },
+  active:   { label:'ACTIVE',        bg:'var(--color-success-bg)', color:'var(--color-success)', border:'var(--border-subtle)' },
+}
 
 function CredentialsTab({emp, canEdit}) {
   const toast = useToast()
   const [creds, setCreds] = useState([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(null)
   const [showAdd, setShowAdd] = useState(false)
-  const [form, setForm] = useState({type:'guard_card',number:'',issued_date:'',expiry_date:'',issuing_authority:'',notes:''})
+  const [form, setForm] = useState(emptyCredentialForm)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState(null)
+  const [revoking, setRevoking] = useState(null)
 
   useEffect(() => { load() }, [emp.id])
 
   async function load() {
-    setLoading(true)
-    const { data } = await supabase.from('employee_credential').select('*').eq('employee_id', emp.id).order('expiry_date', { ascending:true })
-    setCreds(data||[])
+    setLoading(true); setLoadError(null)
+    const { data, error } = await supabase.from('credential').select(CREDENTIAL_COLUMNS)
+      .eq('employee_id', emp.id).eq('company_id', emp.company_id)
+    if (error) setLoadError(friendlyError(error))
+    setCreds(sortCredentials(data || []))
     setLoading(false)
   }
 
   async function save() {
+    const problems = validateCredentialForm(form)
+    if (problems.length) { setSaveError(problems[0]); return }
     setSaving(true); setSaveError(null)
-    const { error } = await supabase.from('employee_credential').insert({ employee_id:emp.id, company_id:emp.company_id, ...form, issued_date:form.issued_date||null, expiry_date:form.expiry_date||null })
+    const { error } = await supabase.from('credential').insert(credentialFromForm(form, { companyId: emp.company_id, employeeId: emp.id }))
     if (error) { setSaveError(friendlyError(error)); setSaving(false); return }
-    setSaving(false); setShowAdd(false); setForm({type:'guard_card',number:'',issued_date:'',expiry_date:'',issuing_authority:'',notes:''}); toast('Credential added'); load()
+    setSaving(false); setShowAdd(false); setForm(emptyCredentialForm()); toast('Credential added'); load()
   }
 
-  async function remove(id) {
-    if (!window.confirm('Delete this credential?')) return
-    await supabase.from('employee_credential').delete().eq('id', id)
-    toast('Credential removed', 'info')
+  // Never deleted: a revoked credential stays on file for the retention period.
+  async function revoke(c) {
+    if (!window.confirm(`Revoke "${credentialTitle(c)}"? It stays on file, marked revoked.`)) return
+    setRevoking(c.id)
+    const { data, error } = await supabase.from('credential').update({ status: 'revoked' }).eq('id', c.id).eq('company_id', emp.company_id).select('id')
+    setRevoking(null)
+    if (error) { toast(friendlyError(error), 'error'); return }
+    if (!data?.length) { toast('Could not revoke this credential. You may not have permission.', 'error'); return }
+    toast('Credential revoked', 'info')
     load()
   }
 
   const inp = {background:'var(--bg-input)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'8px 10px',fontSize:'13px',color:'var(--text-primary)',outline:'none',width:'100%',fontFamily:'var(--font-body)'}
   const lbl = {fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'4px'}
-
-  function isExpiringSoon(date) {
-    if (!date) return false
-    const diff = (new Date(date) - new Date()) / (1000*60*60*24)
-    return diff >= 0 && diff <= 60
-  }
-  function isExpired(date) {
-    if (!date) return false
-    return new Date(date) < new Date()
-  }
+  const pill = {fontSize:'10px',fontWeight:700,padding:'1px 6px',borderRadius:'10px',fontFamily:'var(--font-condensed)',letterSpacing:'0.5px'}
 
   if (loading) return <div style={{padding:'24px',color:'var(--text-muted)',fontSize:'12px'}}>Loading...</div>
 
@@ -271,16 +282,19 @@ function CredentialsTab({emp, canEdit}) {
         {canEdit && <button onClick={()=>setShowAdd(true)} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent)',color:'var(--text-inverse)',border:'none',borderRadius:'var(--radius-sm)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,letterSpacing:'1px',cursor:'pointer'}}><Icon name="plus" size={13}/>ADD</button>}
       </div>
 
+      {loadError && <div role="alert" style={{padding:'8px 12px',borderRadius:'var(--radius-sm)',marginBottom:'12px',fontSize:'12px',background:'var(--color-danger-bg)',color:'var(--color-danger)',border:'1px solid rgba(192,57,43,0.3)'}}>Could not load credentials: {loadError}</div>}
+
       {showAdd && (
         <div style={{background:'var(--bg-surface)',border:'1px solid var(--border)',borderRadius:'var(--radius-md)',padding:'16px',marginBottom:'16px'}}>
-          {saveError && <div style={{padding:'8px 12px',borderRadius:'var(--radius-sm)',marginBottom:'10px',fontSize:'12px',background:'var(--color-danger-bg)',color:'var(--color-danger)',border:'1px solid rgba(192,57,43,0.3)'}}>{saveError}</div>}
+          {saveError && <div role="alert" style={{padding:'8px 12px',borderRadius:'var(--radius-sm)',marginBottom:'10px',fontSize:'12px',background:'var(--color-danger-bg)',color:'var(--color-danger)',border:'1px solid rgba(192,57,43,0.3)'}}>{saveError}</div>}
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px',marginBottom:'10px'}}>
-            <div><div style={lbl}>Type</div><select style={{...inp,cursor:'pointer'}} value={form.type} onChange={e=>setForm(p=>({...p,type:e.target.value}))}>{CRED_TYPES.map(t=><option key={t} value={t}>{t.replace(/_/g,' ')}</option>)}</select></div>
+            <div><div style={lbl}>Type</div><select style={{...inp,cursor:'pointer'}} value={form.type} onChange={e=>setForm(p=>({...p,type:e.target.value}))}>{CREDENTIAL_TYPES.map(t=><option key={t} value={t}>{typeLabel(t)}</option>)}</select></div>
+            <div><div style={lbl}>Name{form.type==='other'?' *':''}</div><input style={inp} value={form.name} onChange={e=>setForm(p=>({...p,name:e.target.value}))} placeholder={form.type==='other'?'e.g. Baton certification':`Defaults to "${typeLabel(form.type)}"`}/></div>
             <div><div style={lbl}>Number / ID</div><input style={inp} value={form.number} onChange={e=>setForm(p=>({...p,number:e.target.value}))} placeholder="License or cert number"/></div>
+            <div><div style={lbl}>Issuing Authority</div><input style={inp} value={form.issuing_authority} onChange={e=>setForm(p=>({...p,issuing_authority:e.target.value}))} placeholder="State board, agency..."/></div>
             <div><div style={lbl}>Issued Date</div><input style={inp} type="date" value={form.issued_date} onChange={e=>setForm(p=>({...p,issued_date:e.target.value}))}/></div>
             <div><div style={lbl}>Expiry Date</div><input style={inp} type="date" value={form.expiry_date} onChange={e=>setForm(p=>({...p,expiry_date:e.target.value}))}/></div>
-            <div><div style={lbl}>Issuing Authority</div><input style={inp} value={form.issuing_authority} onChange={e=>setForm(p=>({...p,issuing_authority:e.target.value}))} placeholder="State board, agency..."/></div>
-            <div><div style={lbl}>Notes</div><input style={inp} value={form.notes} onChange={e=>setForm(p=>({...p,notes:e.target.value}))}/></div>
+            <div style={{gridColumn:'1/-1'}}><div style={lbl}>Notes</div><input style={inp} value={form.notes} onChange={e=>setForm(p=>({...p,notes:e.target.value}))}/></div>
           </div>
           <div style={{display:'flex',gap:'8px'}}>
             <button onClick={save} disabled={saving} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent)',color:'var(--text-inverse)',border:'none',borderRadius:'var(--radius-sm)',padding:'0 16px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,cursor:'pointer',opacity:saving?0.6:1}}><Icon name="save" size={13}/>{saving?'SAVING...':'SAVE'}</button>
@@ -289,29 +303,39 @@ function CredentialsTab({emp, canEdit}) {
         </div>
       )}
 
-      {creds.length === 0 ? (
+      {creds.length === 0 && !loadError ? (
         <div style={{textAlign:'center',padding:'40px',background:'var(--bg-card)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',color:'var(--text-muted)',fontSize:'13px'}}>No credentials on file</div>
       ) : (
         <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>
           {creds.map(c => {
-            const expired = isExpired(c.expiry_date)
-            const soon = !expired && isExpiringSoon(c.expiry_date)
+            const state = credentialState(c)
+            const meta = CRED_PILL[state]
+            const hub = isFromHub(c)
+            const url = safeVerificationUrl(c)
             return (
-              <div key={c.id} style={{background:'var(--bg-card)',border:`1px solid ${expired?'rgba(192,57,43,0.3)':soon?'rgba(232,148,58,0.3)':'var(--border-subtle)'}`,borderRadius:'var(--radius-md)',padding:'14px 16px',display:'flex',alignItems:'center',justifyContent:'space-between',gap:'12px'}}>
+              <div key={c.id} style={{background:'var(--bg-card)',border:`1px solid ${meta.border}`,borderRadius:'var(--radius-md)',padding:'14px 16px',display:'flex',alignItems:'center',justifyContent:'space-between',gap:'12px',opacity:state==='revoked'?0.65:1}}>
                 <div style={{flex:1,minWidth:0}}>
                   <div style={{display:'flex',alignItems:'center',gap:'8px',flexWrap:'wrap'}}>
-                    <span style={{fontSize:'13px',fontWeight:600,color:'var(--text-primary)',textTransform:'capitalize'}}>{c.type.replace(/_/g,' ')}</span>
-                    {expired && <span style={{fontSize:'10px',fontWeight:700,padding:'1px 6px',borderRadius:'10px',background:'var(--color-danger-bg)',color:'var(--color-danger)',fontFamily:'var(--font-condensed)'}}>EXPIRED</span>}
-                    {soon && <span style={{fontSize:'10px',fontWeight:700,padding:'1px 6px',borderRadius:'10px',background:'var(--color-warning-bg)',color:'var(--color-warning)',fontFamily:'var(--font-condensed)'}}>EXPIRING SOON</span>}
+                    <span style={{fontSize:'13px',fontWeight:600,color:'var(--text-primary)',textDecoration:state==='revoked'?'line-through':'none'}}>{credentialTitle(c)}</span>
+                    <span style={{...pill,background:meta.bg,color:meta.color}}>{meta.label}</span>
+                    {hub && <span style={{...pill,background:'var(--accent-bg)',color:'var(--accent)',border:'1px solid var(--accent-border)'}}>From NPS training</span>}
                   </div>
-                  {c.number && <div style={{fontSize:'12px',color:'var(--text-muted)',marginTop:'2px'}}>#{c.number}</div>}
+                  {c.credential_name && c.credential_type && credentialTitle(c) !== typeLabel(c.credential_type) && <div style={{fontSize:'12px',color:'var(--text-muted)',marginTop:'2px'}}>{typeLabel(c.credential_type)}</div>}
+                  {c.credential_number && <div style={{fontSize:'12px',color:'var(--text-muted)',marginTop:'2px'}}>#{c.credential_number}</div>}
                   <div style={{fontSize:'12px',color:'var(--text-muted)',marginTop:'2px',display:'flex',gap:'12px',flexWrap:'wrap'}}>
-                    {c.issued_date && <span>Issued {fmt(c.issued_date)}</span>}
-                    {c.expiry_date && <span style={{color:expired?'var(--color-danger)':soon?'var(--color-warning)':undefined}}>Expires {fmt(c.expiry_date)}</span>}
+                    {c.issue_date && <span>Issued {formatDay(c.issue_date)}</span>}
+                    {c.expiry_date && <span style={{color:state==='expired'?'var(--color-danger)':state==='expiring'?'var(--color-warning)':undefined}}>Expires {formatDay(c.expiry_date)}</span>}
                     {c.issuing_authority && <span>{c.issuing_authority}</span>}
+                    {url && <a href={url} target="_blank" rel="noopener noreferrer" style={{color:'var(--accent)'}}>Verify</a>}
                   </div>
+                  {c.notes && <div style={{fontSize:'12px',color:'var(--text-secondary)',marginTop:'4px'}}>{c.notes}</div>}
                 </div>
-                {canEdit && <button onClick={()=>remove(c.id)} style={{background:'transparent',border:'none',color:'var(--text-muted)',cursor:'pointer',padding:'4px',display:'flex',borderRadius:'var(--radius-sm)',flexShrink:0}}><Icon name="trash-2" size={14}/></button>}
+                {canEdit && canRevoke(c) && (
+                  <button onClick={()=>revoke(c)} disabled={revoking===c.id} title="Revoke (kept on file)" style={{display:'inline-flex',alignItems:'center',gap:'4px',background:'transparent',border:'1px solid var(--border)',color:'var(--text-secondary)',cursor:'pointer',padding:'4px 8px',borderRadius:'var(--radius-sm)',fontSize:'11px',fontFamily:'var(--font-condensed)',letterSpacing:'0.5px',flexShrink:0,opacity:revoking===c.id?0.6:1}}>
+                    <Icon name="minus-circle" size={12}/>{revoking===c.id?'REVOKING...':'REVOKE'}
+                  </button>
+                )}
+                {canEdit && hub && state!=='revoked' && <span style={{fontSize:'11px',color:'var(--text-muted)',flexShrink:0}}>Managed in NPS Hub</span>}
               </div>
             )
           })}
