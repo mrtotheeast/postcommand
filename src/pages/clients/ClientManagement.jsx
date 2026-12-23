@@ -11,7 +11,10 @@ import ArchiveClientDialog from './ArchiveClientDialog'
 import { usePermission } from '../../hooks/usePermission'
 import { BUCKETS, buildPath, uploadFile, SignedLink } from '../../lib/storageFiles'
 import TaxExemptionFields, { TaxExemptionSummary, useCompanyJurisdictions, loadExemptions, validateExemptions, saveExemptions } from './TaxExemptionFields'
-import { dbErrorMessage } from '../../lib/dbErrors'
+import { dbErrorMessage, readableError } from '../../lib/dbErrors'
+import { FormField } from '../../components/ui/FormField'
+import { useFieldErrors } from '../../hooks/useFieldErrors'
+import { requireText, requireEmail } from '../../lib/formErrors'
 import ContractDrawer, { STATUS as SERVICE_STATUS, renewalFlag } from '../contracts/ContractDrawer'
 import { fmtDate as fmtContractDate } from '../contracts/ContractDialogs'
 import { blanksToNull, numberOrNull } from '../../lib/formValues'
@@ -512,14 +515,32 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
   const [saving, setSaving] = useState(false)
   const [setupBilling, setSetupBilling] = useState(false)
 
+  const fe = useFieldErrors()
   function setF(k, v) { setForm(p => ({ ...p, [k]: v })) }
   function setS(k, v) { setSite(p => ({ ...p, [k]: v })) }
+  function checkClient() {
+    return fe.check({
+      company_name: requireText(form.company_name, 'Enter the client company name.'),
+      email: requireEmail(form.email, { required:false }),
+    })
+  }
+  function checkSite() {
+    const lat = site.latitude === '' ? null : Number(site.latitude)
+    const lng = site.longitude === '' ? null : Number(site.longitude)
+    const feet = site.geofence_feet === '' ? null : Number(site.geofence_feet)
+    return fe.check({
+      site_name: requireText(site.name, 'Enter a name for the first site.'),
+      latitude: lat != null && !(lat >= -90 && lat <= 90) ? 'Latitude must be a number between -90 and 90.' : null,
+      longitude: lng != null && !(lng >= -180 && lng <= 180) ? 'Longitude must be a number between -180 and 180.' : null,
+      geofence_feet: feet != null && !(feet > 0) ? 'Enter a geofence radius greater than 0 feet.' : null,
+    })
+  }
   const foc = e => e.target.style.borderColor = 'var(--border-focus)'
   const blr = e => e.target.style.borderColor = 'var(--border)'
 
   // Edit mode — single-step save
   async function saveEdit() {
-    if (!form.company_name.trim()) return
+    if (!checkClient()) return
     try { validateExemptions(tax.isTaxExempt, tax.rows) } catch (e) { toast(e.message, 'error'); return }
     setSaving(true)
     let ok = false
@@ -536,7 +557,7 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
       toast('Client saved')
       ok = true
     } catch (err) {
-      toast('Failed to save: ' + dbErrorMessage(err), 'error')
+      toast(readableError(err, { fallback:'Could not save the client. Please try again.' }), 'error')
     } finally {
       setSaving(false)
       if (ok) onSaved()
@@ -545,7 +566,7 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
 
   // Create mode — step 2: save client row, contact row, then site row
   async function saveFull() {
-    if (!site.name.trim()) return
+    if (!checkSite()) return
     setSaving(true)
     let ok = false
     try {
@@ -601,7 +622,7 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
       toast(inviteEmail ? `Client created — invite sent to ${inviteEmail}` : 'Client created')
       ok = newClient.id
     } catch (err) {
-      toast('Failed to save: ' + dbErrorMessage(err), 'error')
+      toast(readableError(err, { fallback:'Could not create the client. Please try again.' }), 'error')
     } finally {
       setSaving(false)
       if (ok) onSaved(ok, setupBilling)
@@ -618,9 +639,9 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
             <button style={{ background:'transparent', border:'none', color:'var(--text-muted)', cursor:'pointer', padding:'4px', display:'flex' }} onClick={onClose}><Icon name="x" size={18}/></button>
           </div>
           <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:'12px', marginBottom:'12px' }}>
-            <div><div style={s.lbl}>Company Name *</div><input style={s.inp} value={form.company_name} onChange={e=>setF('company_name',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Acme Corp"/></div>
+            <FormField label="Company Name" required labelStyle={s.lbl} style={{ marginBottom:0 }} {...fe.field('company_name')}><input style={s.inp} value={form.company_name} onChange={e=>setF('company_name',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Acme Corp"/></FormField>
             <div><div style={s.lbl}>Contact Name</div><input style={s.inp} value={form.contact_name} onChange={e=>setF('contact_name',e.target.value)} onFocus={foc} onBlur={blr}/></div>
-            <div><div style={s.lbl}>Contact Email</div><input style={s.inp} type="email" value={form.email} onChange={e=>setF('email',e.target.value)} onFocus={foc} onBlur={blr}/></div>
+            <FormField label="Contact Email" labelStyle={s.lbl} style={{ marginBottom:0 }} {...fe.field('email')}><input style={s.inp} type="email" value={form.email} onChange={e=>setF('email',e.target.value)} onFocus={foc} onBlur={blr}/></FormField>
             <div><div style={s.lbl}>Contact Phone</div><input style={s.inp} value={form.phone} onChange={e=>setF('phone',e.target.value)} onFocus={foc} onBlur={blr}/></div>
             <div style={{ gridColumn:'1/-1' }}><div style={s.lbl}>Billing Address</div><input style={s.inp} value={form.address} onChange={e=>setF('address',e.target.value)} onFocus={foc} onBlur={blr}/></div>
             <div><div style={s.lbl}>Client Status</div><select style={{ ...s.inp, cursor:'pointer' }} value={form.contract_status} onChange={e=>setF('contract_status',e.target.value)}>{Object.entries(CLIENT_STATUS).map(([k,v])=><option key={k} value={k}>{v.label}</option>)}</select></div>
@@ -633,7 +654,7 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
           </div>
           <div style={{ marginBottom:'18px' }}><div style={s.lbl}>Notes</div><textarea style={{ ...s.inp, minHeight:'60px', resize:'vertical', lineHeight:1.5 }} value={form.notes} onChange={e=>setF('notes',e.target.value)} onFocus={foc} onBlur={blr}/></div>
           <div style={{ display:'flex', gap:'10px' }}>
-            <button style={{ ...s.btn, opacity:(!form.company_name.trim()||saving)?0.6:1 }} onClick={saveEdit} disabled={!form.company_name.trim()||saving}>{saving?'SAVING...':'SAVE CHANGES'}</button>
+            <button style={{ ...s.btn, opacity:saving?0.6:1 }} onClick={saveEdit} disabled={saving}>{saving?'SAVING...':'SAVE CHANGES'}</button>
             <button style={s.ghost} onClick={onClose}>CANCEL</button>
           </div>
         </div>
@@ -652,9 +673,9 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
           </div>
           <div style={{ fontSize:'11px', color:'var(--text-muted)', marginBottom:'18px', fontFamily:'var(--font-condensed)', letterSpacing:'1px' }}>STEP 1 OF 2 — BASIC INFO</div>
           <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:'12px', marginBottom:'16px' }}>
-            <div><div style={s.lbl}>Company Name *</div><input style={s.inp} value={form.company_name} onChange={e=>setF('company_name',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Acme Corp"/></div>
+            <FormField label="Company Name" required labelStyle={s.lbl} style={{ marginBottom:0 }} {...fe.field('company_name')}><input style={s.inp} value={form.company_name} onChange={e=>setF('company_name',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Acme Corp"/></FormField>
             <div><div style={s.lbl}>Contact Name</div><input style={s.inp} value={form.contact_name} onChange={e=>setF('contact_name',e.target.value)} onFocus={foc} onBlur={blr}/></div>
-            <div><div style={s.lbl}>Contact Email</div><input style={s.inp} type="email" value={form.email} onChange={e=>setF('email',e.target.value)} onFocus={foc} onBlur={blr}/></div>
+            <FormField label="Contact Email" labelStyle={s.lbl} style={{ marginBottom:0 }} {...fe.field('email')}><input style={s.inp} type="email" value={form.email} onChange={e=>setF('email',e.target.value)} onFocus={foc} onBlur={blr}/></FormField>
             <div><div style={s.lbl}>Contact Phone</div><input style={s.inp} value={form.phone} onChange={e=>setF('phone',e.target.value)} onFocus={foc} onBlur={blr}/></div>
             <div style={{ gridColumn:'1/-1' }}><div style={s.lbl}>Billing Address</div><input style={s.inp} value={form.address} onChange={e=>setF('address',e.target.value)} onFocus={foc} onBlur={blr} placeholder="123 Main St, Suite 100"/></div>
             <div style={{ gridColumn:'1/-1', fontSize:'10px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1.5px', fontFamily:'var(--font-condensed)', marginTop:'6px' }}>Contract Details</div>
@@ -665,7 +686,7 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
             <TaxExemptionFields value={tax} onChange={setTax} jurisdictions={jurisdictions} />
           </div>
           <div style={{ display:'flex', gap:'10px' }}>
-            <button style={{ ...s.btn, opacity:!form.company_name.trim()?0.6:1 }} onClick={()=>{ try { validateExemptions(tax.isTaxExempt, tax.rows); setStep('site') } catch (e) { toast(e.message, 'error') } }} disabled={!form.company_name.trim()}>NEXT: SITE INFO <Icon name="arrow-right" size={14}/></button>
+            <button style={s.btn} onClick={()=>{ if (!checkClient()) return; try { validateExemptions(tax.isTaxExempt, tax.rows); setStep('site') } catch (e) { toast(e.message, 'error') } }}>NEXT: SITE INFO <Icon name="arrow-right" size={14}/></button>
             <button style={s.ghost} onClick={onClose}>CANCEL</button>
           </div>
         </div>
@@ -684,13 +705,13 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
           </div>
           <div style={{ fontSize:'11px', color:'var(--text-muted)', marginBottom:'18px', fontFamily:'var(--font-condensed)', letterSpacing:'1px' }}>STEP 2 OF 2 — SITE INFORMATION</div>
           <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:'12px', marginBottom:'16px' }}>
-            <div style={{ gridColumn:'1/-1' }}><div style={s.lbl}>Site Name *</div><input style={s.inp} value={site.name} onChange={e=>setS('name',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Main Office"/></div>
+            <FormField label="Site Name" required labelStyle={s.lbl} style={{ gridColumn:'1/-1', marginBottom:0 }} {...fe.field('site_name')}><input style={s.inp} value={site.name} onChange={e=>setS('name',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Main Office"/></FormField>
             <div style={{ gridColumn:'1/-1' }}><div style={s.lbl}>Site Address</div><input style={s.inp} value={site.address} onChange={e=>setS('address',e.target.value)} onFocus={foc} onBlur={blr} placeholder="123 Main St"/></div>
             <div><div style={s.lbl}>City</div><input style={s.inp} value={site.city} onChange={e=>setS('city',e.target.value)} onFocus={foc} onBlur={blr}/></div>
             <div><div style={s.lbl}>State</div><input style={s.inp} value={site.state} onChange={e=>setS('state',e.target.value)} onFocus={foc} onBlur={blr} placeholder="DC"/></div>
-            <div><div style={s.lbl}>Latitude</div><input style={s.inp} type="number" step="any" value={site.latitude} onChange={e=>setS('latitude',e.target.value)} onFocus={foc} onBlur={blr} placeholder="38.9072"/></div>
-            <div><div style={s.lbl}>Longitude</div><input style={s.inp} type="number" step="any" value={site.longitude} onChange={e=>setS('longitude',e.target.value)} onFocus={foc} onBlur={blr} placeholder="-77.0369"/></div>
-            <div style={{ gridColumn:'1/-1' }}><div style={s.lbl}>Geofence Radius (feet)</div><input style={s.inp} type="number" value={site.geofence_feet} onChange={e=>setS('geofence_feet',e.target.value)} onFocus={foc} onBlur={blr} placeholder="500"/></div>
+            <FormField label="Latitude" labelStyle={s.lbl} style={{ marginBottom:0 }} {...fe.field('latitude')}><input style={s.inp} type="number" step="any" value={site.latitude} onChange={e=>setS('latitude',e.target.value)} onFocus={foc} onBlur={blr} placeholder="38.9072"/></FormField>
+            <FormField label="Longitude" labelStyle={s.lbl} style={{ marginBottom:0 }} {...fe.field('longitude')}><input style={s.inp} type="number" step="any" value={site.longitude} onChange={e=>setS('longitude',e.target.value)} onFocus={foc} onBlur={blr} placeholder="-77.0369"/></FormField>
+            <FormField label="Geofence Radius (feet)" labelStyle={s.lbl} style={{ gridColumn:'1/-1', marginBottom:0 }} {...fe.field('geofence_feet')}><input style={s.inp} type="number" value={site.geofence_feet} onChange={e=>setS('geofence_feet',e.target.value)} onFocus={foc} onBlur={blr} placeholder="500"/></FormField>
           </div>
           {canBill && (
             <label style={{ display:'flex', alignItems:'center', gap:'8px', fontSize:'13px', color:'var(--text-secondary)', marginBottom:'16px', cursor:'pointer' }}>
@@ -699,8 +720,8 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
             </label>
           )}
           <div style={{ display:'flex', gap:'10px' }}>
-            <button style={{ ...s.btn, opacity:(!site.name.trim()||saving)?0.6:1 }} onClick={saveFull} disabled={!site.name.trim()||saving}>{saving?'SAVING...':'CREATE CLIENT'}</button>
-            <button style={s.ghost} onClick={()=>setStep('client')}>BACK</button>
+            <button style={{ ...s.btn, opacity:saving?0.6:1 }} onClick={saveFull} disabled={saving}>{saving?'SAVING...':'CREATE CLIENT'}</button>
+            <button style={s.ghost} onClick={()=>{ fe.reset(); setStep('client') }}>BACK</button>
           </div>
         </div>
       </div>
@@ -717,6 +738,8 @@ function ClientContactsTab({ client, companyId, canEdit }) {
   const [saving,   setSaving]   = useState(false)
   const [sending,  setSending]  = useState(null) // contact id being invited
   const [form, setForm] = useState({ full_name:'', email:'', phone:'' })
+  const fe = useFieldErrors()
+  const clbl = { fontSize:'11px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'4px' }
   const foc = e => e.target.style.borderColor = 'var(--border-focus)'
   const blr = e => e.target.style.borderColor = 'var(--border)'
 
@@ -732,7 +755,10 @@ function ClientContactsTab({ client, companyId, canEdit }) {
   useEffect(() => { load() }, [client.id])
 
   async function addContact() {
-    if (!form.full_name.trim() && !form.email.trim()) return
+    if (!fe.check({
+      full_name: requireText(form.full_name, "Enter the contact's name."),
+      email: requireEmail(form.email, { required:false }),
+    })) return
     setSaving(true)
     try {
       const { error } = await supabase.from('client_contact').insert({
@@ -757,7 +783,7 @@ function ClientContactsTab({ client, companyId, canEdit }) {
       setShowAdd(false)
       load()
     } catch(e) {
-      toast(e.message || 'Failed to add contact', 'error')
+      toast(readableError(e, { fallback:'Could not add this contact. Please try again.' }), 'error')
     } finally { setSaving(false) }
   }
 
@@ -802,7 +828,7 @@ function ClientContactsTab({ client, companyId, canEdit }) {
     <div style={{padding:'16px 20px'}}>
       <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:'14px'}}>
         <div style={{fontSize:'10px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1.5px',fontFamily:'var(--font-condensed)'}}>Contacts ({contacts.length})</div>
-        {canEdit && <button style={{...s.btn,height:'30px',fontSize:'11px',padding:'0 12px'}} onClick={()=>setShowAdd(o=>!o)}>
+        {canEdit && <button style={{...s.btn,height:'30px',fontSize:'11px',padding:'0 12px'}} onClick={()=>{ fe.reset(); setShowAdd(o=>!o) }}>
           <Icon name="plus" size={12}/>{showAdd ? 'CANCEL' : 'ADD CONTACT'}
         </button>}
       </div>
@@ -810,9 +836,9 @@ function ClientContactsTab({ client, companyId, canEdit }) {
       {showAdd && (
         <div style={{background:'var(--bg-surface)',border:'1px solid var(--border)',borderRadius:'var(--radius-md)',padding:'14px',marginBottom:'14px'}}>
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px',marginBottom:'10px'}}>
-            <div style={{gridColumn:'1/-1'}}><div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'4px'}}>Full Name</div><input style={s.inp} value={form.full_name} onChange={e=>setForm(p=>({...p,full_name:e.target.value}))} onFocus={foc} onBlur={blr} placeholder="Jane Smith"/></div>
-            <div><div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'4px'}}>Email</div><input style={s.inp} type="email" value={form.email} onChange={e=>setForm(p=>({...p,email:e.target.value}))} onFocus={foc} onBlur={blr} placeholder="jane@acme.com"/></div>
-            <div><div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'4px'}}>Phone</div><input style={s.inp} value={form.phone} onChange={e=>setForm(p=>({...p,phone:e.target.value}))} onFocus={foc} onBlur={blr} placeholder="(410) 555-0000"/></div>
+            <FormField label="Full Name" required labelStyle={clbl} style={{ gridColumn:'1/-1', marginBottom:0 }} {...fe.field('full_name')}><input style={s.inp} value={form.full_name} onChange={e=>setForm(p=>({...p,full_name:e.target.value}))} onFocus={foc} onBlur={blr} placeholder="Jane Smith"/></FormField>
+            <FormField label="Email" labelStyle={clbl} style={{ marginBottom:0 }} {...fe.field('email')}><input style={s.inp} type="email" value={form.email} onChange={e=>setForm(p=>({...p,email:e.target.value}))} onFocus={foc} onBlur={blr} placeholder="jane@acme.com"/></FormField>
+            <FormField label="Phone" labelStyle={clbl} style={{ marginBottom:0 }} {...fe.field('phone')}><input style={s.inp} value={form.phone} onChange={e=>setForm(p=>({...p,phone:e.target.value}))} onFocus={foc} onBlur={blr} placeholder="(410) 555-0000"/></FormField>
           </div>
           <button style={{...s.btn,height:'34px',fontSize:'12px',padding:'0 14px',opacity:saving?0.6:1}} onClick={addContact} disabled={saving}>
             <Icon name="user-plus" size={13}/>{saving?'SAVING...':'SAVE CONTACT'}

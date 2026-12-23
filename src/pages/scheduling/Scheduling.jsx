@@ -3,7 +3,10 @@ import { useAuth } from '../../context/AuthContext'
 import { supabase } from '../../lib/supabase'
 import { withLoadTimeout } from '../../lib/withLoadTimeout'
 import { ROLE_LABELS, atLeast, outranks } from '../../config/roles'
-import { dbErrorMessage } from '../../lib/dbErrors'
+import { readableError } from '../../lib/dbErrors'
+import { FormField } from '../../components/ui/FormField'
+import { useFieldErrors } from '../../hooks/useFieldErrors'
+import { requireText } from '../../lib/formErrors'
 import Icon from '../../components/ui/Icon'
 import { emailSchedulePublished, emailScheduleUpdated } from '../../lib/email'
 import { useToast } from '../../components/ui/Toast'
@@ -16,7 +19,8 @@ const DAYS_SHORT = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
 const SHIFT_RANK_MESSAGE = 'You can only create or change shifts for people you outrank.'
 const RANK_REJECTION = { code: '42501', message: SHIFT_RANK_MESSAGE }
 function shiftWriteError(err, fallback) {
-  return dbErrorMessage(err, { '42501': SHIFT_RANK_MESSAGE, fallback })
+  if (err?.code === '42501') return SHIFT_RANK_MESSAGE
+  return readableError(err, { fallback })
 }
 const STATUS_STYLES = {
   draft:     { bg:'rgba(130,130,130,0.15)', color:'#8899aa', label:'Draft' },
@@ -840,6 +844,7 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
   const [form,setForm]=useState(()=>editShift?shiftToForm(editShift):{employee_id:prefillEmpId||'',site_id:prefillSiteId||'',date:prefillDateStr,sh:'08',sm:'00',eh:'16',em:'00',role:'officer',is_armed:false,notes:''})
   const [saving,setSaving]=useState(false)
   const [error,setError]=useState(null)
+  const fe=useFieldErrors()
   const [conflict,setConflict]=useState(null)
   const [otPending,setOtPending]=useState(null)
   const [addAnotherMode,setAddAnotherMode]=useState(false)
@@ -861,14 +866,19 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
   },[form.employee_id,form.date,form.sh,form.sm,form.eh,form.em])
 
   async function handleSave(){
-    if(!form.employee_id||!form.site_id||!form.date){setError('Employee, site, and date are required.');return}
-    setSaving(true);setError(null)
+    setError(null)
     // Compute start/end once here so doSave always uses the date that was
     // visible when the user clicked Save — avoids any stale-closure mismatch
     // when the component re-renders between the date change and the save.
-    const {start,end,same}=shiftTimes(form)
-    if(isNaN(start.getTime())||isNaN(end.getTime())){setError('Invalid date or time.');setSaving(false);return}
-    if(same){setError('Start and end time cannot be the same.');setSaving(false);return}
+    const {start,end,same}=form.date?shiftTimes(form):{start:new Date(NaN),end:new Date(NaN),same:false}
+    const badDate=!!form.date&&(isNaN(start.getTime())||isNaN(end.getTime()))
+    if(!fe.check({
+      employee_id:requireText(form.employee_id,'Choose an employee.'),
+      site_id:requireText(form.site_id,'Choose a site.'),
+      date:requireText(form.date,'Choose a date.')||(badDate?'Enter a valid date.':null),
+      end_time:form.date&&!badDate&&same?'The end time cannot be the same as the start time.':null,
+    }))return
+    setSaving(true)
     if(otSettings?.ot_weekly_hours && otSettings?.ot_week_start!==undefined && form.employee_id){
       try{
         const otResult=await checkOT(form.employee_id,companyId,start,end,otSettings.ot_week_start,otSettings.ot_weekly_hours,editShift?.id||null)
@@ -932,12 +942,12 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
       <div style={{flex:1,overflowY:'auto',padding:'20px 24px',display:'flex',flexDirection:'column',gap:'14px'}}>
         {error&&<div style={{background:'var(--color-danger-bg)',border:'1px solid rgba(224,85,85,0.3)',borderRadius:'var(--radius-md)',padding:'10px 14px',fontSize:'13px',color:'var(--color-danger)'}}>{error}</div>}
         {conflict&&<div style={{background:'var(--color-warning-bg)',border:'1px solid rgba(232,148,58,0.3)',borderRadius:'var(--radius-md)',padding:'10px 14px',fontSize:'13px',color:'var(--color-warning)',display:'flex',alignItems:'flex-start',gap:'8px'}}><Icon name="alert-triangle" size={15} color="var(--color-warning)"/><div><strong>Scheduling conflict:</strong> This officer already has a shift at {conflict.siteName} from {conflict.startTime} – {conflict.endTime} on this date.</div></div>}
-        <div><label style={lbl}>Employee *</label><EmployeeCombobox employees={employees} value={form.employee_id} onChange={v=>set('employee_id',v)} placeholder="Select employee..." aria-label="Employee"/></div>
-        <div><label style={lbl}>Site *</label><SiteCombobox sites={sites} value={form.site_id} onChange={v=>set('site_id',v)} placeholder="Select site..." aria-label="Site"/></div>
-        <div><label style={lbl}>Date *</label><input type="date" value={form.date} onChange={e=>set('date',e.target.value)} style={inp}/></div>
+        <FormField label="Employee" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('employee_id')}><EmployeeCombobox employees={employees} value={form.employee_id} onChange={v=>set('employee_id',v)} placeholder="Select employee..." aria-label="Employee"/></FormField>
+        <FormField label="Site" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('site_id')}><SiteCombobox sites={sites} value={form.site_id} onChange={v=>set('site_id',v)} placeholder="Select site..." aria-label="Site"/></FormField>
+        <FormField label="Date" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('date')}><input type="date" value={form.date} onChange={e=>set('date',e.target.value)} style={inp}/></FormField>
         <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'12px'}}>
-          <div><label style={lbl}>Start Time</label><div style={{display:'flex',gap:'6px'}}><select value={form.sh} onChange={e=>set('sh',e.target.value)} style={{...inp,flex:1}}>{hrs.map(h=><option key={h} value={h}>{h}</option>)}</select><select value={form.sm} onChange={e=>set('sm',e.target.value)} style={{...inp,flex:1}}>{mins.map(m=><option key={m} value={m}>{m}</option>)}</select></div></div>
-          <div><label style={lbl}>End Time{form.date&&shiftTimes(form).overnight&&<span style={{marginLeft:'6px',color:'var(--accent)',textTransform:'none',letterSpacing:0,fontWeight:700}}>ends next day</span>}</label><div style={{display:'flex',gap:'6px'}}><select value={form.eh} onChange={e=>set('eh',e.target.value)} style={{...inp,flex:1}}>{hrs.map(h=><option key={h} value={h}>{h}</option>)}</select><select value={form.em} onChange={e=>set('em',e.target.value)} style={{...inp,flex:1}}>{mins.map(m=><option key={m} value={m}>{m}</option>)}</select></div></div>
+          <div><label style={lbl}>Start Time</label><div style={{display:'flex',gap:'6px'}}><select value={form.sh} onChange={e=>{fe.clear('end_time');set('sh',e.target.value)}} style={{...inp,flex:1}}>{hrs.map(h=><option key={h} value={h}>{h}</option>)}</select><select value={form.sm} onChange={e=>{fe.clear('end_time');set('sm',e.target.value)}} style={{...inp,flex:1}}>{mins.map(m=><option key={m} value={m}>{m}</option>)}</select></div></div>
+          <FormField label={<>End Time{form.date&&shiftTimes(form).overnight&&<span style={{marginLeft:'6px',color:'var(--accent)',textTransform:'none',letterSpacing:0,fontWeight:700}}>ends next day</span>}</>} labelStyle={lbl} style={{marginBottom:0}} {...fe.field('end_time')}><div style={{display:'flex',gap:'6px'}}><select value={form.eh} onChange={e=>{fe.clear('end_time');set('eh',e.target.value)}} style={{...inp,flex:1,...(fe.errors.end_time?{borderColor:'var(--color-danger)',boxShadow:'0 0 0 1px var(--color-danger)'}:{})}}>{hrs.map(h=><option key={h} value={h}>{h}</option>)}</select><select value={form.em} onChange={e=>{fe.clear('end_time');set('em',e.target.value)}} style={{...inp,flex:1,...(fe.errors.end_time?{borderColor:'var(--color-danger)',boxShadow:'0 0 0 1px var(--color-danger)'}:{})}}>{mins.map(m=><option key={m} value={m}>{m}</option>)}</select></div></FormField>
         </div>
         <div><label style={lbl}>Role for this shift</label><select value={form.role} onChange={e=>set('role',e.target.value)} style={inp}>{['officer','corporal','sergeant','lieutenant'].map(r=><option key={r} value={r}>{ROLE_LABELS[r]||r}</option>)}</select></div>
         <div style={{display:'flex',alignItems:'center',gap:'12px',padding:'12px',background:'var(--bg-card)',borderRadius:'var(--radius-md)',border:'1px solid var(--border-subtle)'}}>
@@ -950,7 +960,7 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
         <div style={{padding:'16px 24px',borderTop:'1px solid var(--border)',display:'flex',gap:'10px',flexShrink:0,alignItems:'center'}}>
           <div style={{flex:1,display:'flex',alignItems:'center',gap:'6px',color:'var(--color-success)',fontSize:'12px',fontFamily:'var(--font-condensed)',fontWeight:700,letterSpacing:'0.5px'}}><Icon name="check-circle" size={14} color="var(--color-success)"/>SAVED</div>
           <button onClick={onSaved} style={{height:'44px',background:'transparent',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',color:'var(--text-secondary)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer',padding:'0 20px'}}>DONE</button>
-          <button onClick={()=>{setForm(f=>({employee_id:f.employee_id,site_id:f.site_id,date:f.date,sh:'08',sm:'00',eh:'16',em:'00',role:'officer',is_armed:false,notes:''}));setAddAnotherMode(false);setError(null);setConflict(null)}} style={{height:'44px',background:'var(--accent)',border:'none',borderRadius:'var(--radius-md)',color:'var(--text-inverse)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer',padding:'0 20px'}}>ADD ANOTHER</button>
+          <button onClick={()=>{setForm(f=>({employee_id:f.employee_id,site_id:f.site_id,date:f.date,sh:'08',sm:'00',eh:'16',em:'00',role:'officer',is_armed:false,notes:''}));setAddAnotherMode(false);setError(null);fe.reset();setConflict(null)}} style={{height:'44px',background:'var(--accent)',border:'none',borderRadius:'var(--radius-md)',color:'var(--text-inverse)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer',padding:'0 20px'}}>ADD ANOTHER</button>
         </div>
       ):(
         <div style={{padding:'16px 24px',borderTop:'1px solid var(--border)',display:'flex',gap:'10px',flexShrink:0}}>

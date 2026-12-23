@@ -9,6 +9,10 @@ import { INVOICE_STATUSES } from '../../lib/constants'
 import { usePermission } from '../../hooks/usePermission'
 import { SiteCombobox } from '../../components/ui/Combobox'
 import { blankToNull } from '../../lib/formValues'
+import { FormField } from '../../components/ui/FormField'
+import { useFieldErrors } from '../../hooks/useFieldErrors'
+import { requireText, requireEmail, notBefore } from '../../lib/formErrors'
+import { readableError } from '../../lib/dbErrors'
 
 const STATUS = {
   draft:       { label:'Draft',       bg:'var(--border)',              color:'var(--text-muted)' },
@@ -371,6 +375,7 @@ function InvoiceFormModal({ invoices, mode, invoice, companyId, onClose, onSaved
   const [items, setItems] = useState(invoice?.invoice_item?.length ? invoice.invoice_item : [{ ...EMPTY_ITEM }])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
+  const fe = useFieldErrors()
   const [clients, setClients] = useState([])
   const [selectedClientId, setSelectedClientId] = useState('')
   const [sites, setSites] = useState([])
@@ -411,7 +416,34 @@ function InvoiceFormModal({ invoices, mode, invoice, companyId, onClose, onSaved
     })
   }
   function addItem() { setItems(prev => [...prev, { ...EMPTY_ITEM, id: Date.now() }]) }
-  function removeItem(idx) { setItems(prev => prev.filter((_,i) => i !== idx)) }
+  function removeItem(idx) { fe.reset(); setItems(prev => prev.filter((_,i) => i !== idx)) }
+
+  // Field errors in screen order: header fields, then each line item.
+  function validate() {
+    const map = {
+      invoice_number: requireText(form.invoice_number, 'Enter an invoice number.'),
+      ...(mode === 'new'
+        ? { client: requireText(selectedClientId, 'Choose a client.') }
+        : { client_name: requireText(form.client_name, 'Enter the client name.') }),
+      client_email: requireEmail(form.client_email, { required:false }),
+      issue_date: requireText(form.issue_date, 'Choose an issue date.'),
+      due_date: notBefore(form.due_date, form.issue_date, 'The due date cannot be before the issue date.'),
+    }
+    let anyLine = false
+    items.forEach((it, idx) => {
+      const desc = String(it.description ?? '').trim()
+      const qtyRaw = String(it.quantity ?? '').trim()
+      const priceRaw = String(it.unit_price ?? '').trim()
+      const qty = Number(qtyRaw), price = Number(priceRaw)
+      const touched = desc || (priceRaw !== '' && price !== 0)
+      if (desc) anyLine = true
+      map[`item_${idx}_description`] = touched && !desc ? 'Enter a description for this line, or remove it.' : null
+      map[`item_${idx}_quantity`] = desc && !(qtyRaw !== '' && qty > 0) ? 'Enter a quantity above 0.' : null
+      map[`item_${idx}_unit_price`] = desc && (priceRaw === '' || !(price >= 0)) ? 'Enter a price of 0 or more.' : null
+    })
+    if (!anyLine && items.length) map.item_0_description = map.item_0_description || 'Add at least one line item with a description.'
+    return map
+  }
 
   async function pullHours() {
     if (!pullForm.site_id || !pullForm.date_from || !pullForm.date_to) return
@@ -446,9 +478,9 @@ function InvoiceFormModal({ invoices, mode, invoice, companyId, onClose, onSaved
   const total     = subtotal + taxAmount
 
   async function save() {
-    if (!form.client_name.trim()) return
-    if (!blankToNull(form.issue_date)) { setError('Issue date is required.'); return }
-    setSaving(true); setError(null)
+    setError(null)
+    if (!fe.check(validate())) return
+    setSaving(true)
     let ok = false
     try {
       const payload = { company_id:companyId, invoice_number:form.invoice_number, client_id:invoice?.client_id||selectedClientId||null, client_email:form.client_email.trim()||null, client_address:form.client_address.trim()||null, issue_date:blankToNull(form.issue_date), due_date:blankToNull(form.due_date), tax:taxAmount, subtotal, total, notes:form.notes.trim()||null, status: invoice?.status || 'draft' }
@@ -463,7 +495,8 @@ function InvoiceFormModal({ invoices, mode, invoice, companyId, onClose, onSaved
         invId = data.id
       }
       if (invId) {
-        await supabase.from('invoice_item').insert(items.filter(it => it.description.trim()).map(it => ({ invoice_id:invId, description:it.description.trim(), quantity:parseFloat(it.quantity)||1, unit_price:parseFloat(it.unit_price)||0, amount:parseFloat(it.amount)||0 })))
+        const { error: itemErr } = await supabase.from('invoice_item').insert(items.filter(it => it.description.trim()).map(it => ({ invoice_id:invId, description:it.description.trim(), quantity:parseFloat(it.quantity)||1, unit_price:parseFloat(it.unit_price)||0, amount:parseFloat(it.amount)||0 })))
+        if (itemErr) throw itemErr
         if (pendingTimesheetIds.size > 0) {
           await supabase.from('timesheet')
             .update({ invoiced_at: new Date().toISOString() })
@@ -475,7 +508,9 @@ function InvoiceFormModal({ invoices, mode, invoice, companyId, onClose, onSaved
       toast('Invoice saved')
       ok = true
     } catch(e) {
-      setError(e.message || 'Failed to save invoice')
+      const msg = readableError(e, { duplicate:'That invoice number is already used. Enter a different one.', fallback:'Could not save this invoice. Please try again.' })
+      if (msg.startsWith('That invoice number')) fe.setError('invoice_number', msg)
+      else setError(msg)
     } finally {
       setSaving(false)
       if (ok) onSaved()
@@ -492,40 +527,34 @@ function InvoiceFormModal({ invoices, mode, invoice, companyId, onClose, onSaved
 
         <div style={s.sectionLbl}>Client & Invoice Info</div>
         <div style={s.row}>
-          <div style={s.field}>
-            <div style={s.lbl}>Invoice #</div>
+          <FormField label="Invoice #" required labelStyle={s.lbl} style={{ ...s.field, marginBottom:0 }} {...fe.field('invoice_number')}>
             <input style={s.inp} value={form.invoice_number} onChange={e => setF('invoice_number',e.target.value)} onFocus={inputF} onBlur={inputB} />
-          </div>
+          </FormField>
           {mode === 'new' ? (
-            <div style={s.field}>
-              <div style={s.lbl}>Client *</div>
+            <FormField label="Client" required labelStyle={s.lbl} style={{ ...s.field, marginBottom:0 }} {...fe.field('client')}>
               <select style={{...s.inp, cursor:'pointer'}} value={selectedClientId} onChange={e => onClientSelect(e.target.value)} onFocus={inputF} onBlur={inputB}>
                 <option value="">Select a client...</option>
                 {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
-            </div>
+            </FormField>
           ) : (
-            <div style={s.field}>
-              <div style={s.lbl}>Client Name *</div>
+            <FormField label="Client Name" required labelStyle={s.lbl} style={{ ...s.field, marginBottom:0 }} {...fe.field('client_name')}>
               <input style={s.inp} value={form.client_name} onChange={e => setF('client_name',e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="Company or individual name" />
-            </div>
+            </FormField>
           )}
-          <div style={s.field}>
-            <div style={s.lbl}>Client Email</div>
+          <FormField label="Client Email" labelStyle={s.lbl} style={{ ...s.field, marginBottom:0 }} {...fe.field('client_email')}>
             <input style={s.inp} type="email" value={form.client_email} onChange={e => setF('client_email',e.target.value)} onFocus={inputF} onBlur={inputB} />
-          </div>
+          </FormField>
           <div style={s.field}>
             <div style={s.lbl}>Client Address</div>
             <input style={s.inp} value={form.client_address} onChange={e => setF('client_address',e.target.value)} onFocus={inputF} onBlur={inputB} />
           </div>
-          <div style={s.field}>
-            <div style={s.lbl}>Issue Date</div>
+          <FormField label="Issue Date" required labelStyle={s.lbl} style={{ ...s.field, marginBottom:0 }} {...fe.field('issue_date')}>
             <input style={s.inp} type="date" value={form.issue_date} onChange={e => setF('issue_date',e.target.value)} onFocus={inputF} onBlur={inputB} />
-          </div>
-          <div style={s.field}>
-            <div style={s.lbl}>Due Date</div>
+          </FormField>
+          <FormField label="Due Date" labelStyle={s.lbl} style={{ ...s.field, marginBottom:0 }} {...fe.field('due_date')}>
             <input style={s.inp} type="date" value={form.due_date} onChange={e => setF('due_date',e.target.value)} onFocus={inputF} onBlur={inputB} />
-          </div>
+          </FormField>
         </div>
 
         <div style={s.sectionLbl}>Line Items</div>
@@ -535,9 +564,9 @@ function InvoiceFormModal({ invoices, mode, invoice, companyId, onClose, onSaved
           </div>
           {items.map((item, idx) => (
             <div key={item.id} style={{ display:'grid', gridTemplateColumns:'1fr 80px 100px 100px 36px', gap:'6px', marginBottom:'6px' }}>
-              <input style={s.inp} value={item.description} onChange={e => updateItem(idx,'description',e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="Security services..." />
-              <input style={s.inp} type="number" min="0" step="0.5" value={item.quantity} onChange={e => updateItem(idx,'quantity',e.target.value)} onFocus={inputF} onBlur={inputB} />
-              <input style={s.inp} type="number" min="0" step="0.01" value={item.unit_price} onChange={e => updateItem(idx,'unit_price',e.target.value)} onFocus={inputF} onBlur={inputB} />
+              <FormField style={{ marginBottom:0 }} {...fe.field(`item_${idx}_description`)}><input style={s.inp} aria-label={`Line ${idx + 1} description`} value={item.description} onChange={e => updateItem(idx,'description',e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="Security services..." /></FormField>
+              <FormField style={{ marginBottom:0 }} {...fe.field(`item_${idx}_quantity`)}><input style={s.inp} aria-label={`Line ${idx + 1} quantity`} type="number" min="0" step="0.5" value={item.quantity} onChange={e => updateItem(idx,'quantity',e.target.value)} onFocus={inputF} onBlur={inputB} /></FormField>
+              <FormField style={{ marginBottom:0 }} {...fe.field(`item_${idx}_unit_price`)}><input style={s.inp} aria-label={`Line ${idx + 1} unit price`} type="number" min="0" step="0.01" value={item.unit_price} onChange={e => updateItem(idx,'unit_price',e.target.value)} onFocus={inputF} onBlur={inputB} /></FormField>
               <div style={{ ...s.inp, color:'var(--text-muted)', cursor:'default', display:'flex', alignItems:'center' }}>{fmtMoney(item.amount)}</div>
               <button style={{ background:'transparent', border:'none', color:'var(--text-muted)', cursor:'pointer', display:'flex', alignItems:'center', justifyContent:'center', minHeight:'44px', borderRadius:'var(--radius-sm)' }} onClick={() => removeItem(idx)}><Icon name="x" size={14} /></button>
             </div>
@@ -615,7 +644,7 @@ function InvoiceFormModal({ invoices, mode, invoice, companyId, onClose, onSaved
 
         {error && <div style={{marginBottom:'12px',padding:'8px 12px',borderRadius:'var(--radius-sm)',background:'var(--color-danger-bg)',color:'var(--color-danger)',border:'1px solid rgba(192,57,43,0.3)',fontSize:'12px'}}>{error}</div>}
         <div style={{ display:'flex', gap:'10px' }}>
-          <button style={{ ...s.saveBtn, opacity:(!form.client_name.trim()||saving)?0.6:1 }} onClick={save} disabled={!form.client_name.trim()||saving}>
+          <button style={{ ...s.saveBtn, opacity:saving?0.6:1 }} onClick={save} disabled={saving}>
             <Icon name="save" size={14} />{saving ? 'SAVING...' : 'SAVE INVOICE'}
           </button>
           <button style={s.ghostBtn} onClick={onClose}>CANCEL</button>

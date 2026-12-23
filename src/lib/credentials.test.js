@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  credentialFromForm, validateCredentialForm, emptyCredentialForm, typeLabel, credentialState,
+  credentialFromForm, validateCredentialForm, emptyCredentialForm, withCredentialType, typeLabel, credentialState,
   sortCredentials, credentialTitle, isFromHub, canRevoke, safeVerificationUrl, formatDay, CREDENTIAL_COLUMNS,
 } from './credentials'
 
@@ -39,16 +39,38 @@ describe('credentialFromForm (field mapping)', () => {
   })
 })
 
-describe('validateCredentialForm', () => {
-  it('accepts the default form', () => {
-    expect(validateCredentialForm(emptyCredentialForm())).toEqual([])
+describe('Add Credential validation (field errors)', () => {
+  it('the default form is valid: the name starts as the type label', () => {
+    expect(emptyCredentialForm().name).toBe('Guard card')
+    expect(validateCredentialForm(emptyCredentialForm())).toEqual({})
   })
-  it('requires a name for "other"', () => {
-    expect(validateCredentialForm({ ...emptyCredentialForm(), type: 'other' })).toEqual(['Enter a name for this credential.'])
+  it('name is required for every type', () => {
+    expect(validateCredentialForm({ ...emptyCredentialForm(), name: '   ' })).toEqual({ name: 'Enter a name for this credential.' })
   })
-  it('rejects an unknown type and expiry before issue', () => {
-    expect(validateCredentialForm({ ...emptyCredentialForm(), type: 'x' })).toContain('Choose a credential type.')
-    expect(validateCredentialForm({ ...emptyCredentialForm(), issued_date: '2026-05-01', expiry_date: '2026-04-01' })).toEqual(['The expiry date is before the issued date.'])
+  it('"Other" requires its own name, with an example', () => {
+    const form = withCredentialType(emptyCredentialForm(), 'other')
+    expect(form.name).toBe('')
+    expect(validateCredentialForm(form)).toEqual({ name: 'Enter a name for this credential, for example "Baton certification".' })
+    expect(validateCredentialForm({ ...form, name: 'Baton certification' })).toEqual({})
+  })
+  it('rejects an unknown type', () => {
+    expect(validateCredentialForm({ ...emptyCredentialForm(), type: 'x' })).toHaveProperty('type', 'Choose a credential type.')
+  })
+  it('expiry cannot be before the issue date; same day and missing dates are fine', () => {
+    const base = emptyCredentialForm()
+    expect(validateCredentialForm({ ...base, issued_date: '2026-05-01', expiry_date: '2026-04-01' })).toEqual({ expiry_date: 'The expiry date cannot be before the issue date.' })
+    expect(validateCredentialForm({ ...base, issued_date: '2026-05-01', expiry_date: '2026-05-01' })).toEqual({})
+    expect(validateCredentialForm({ ...base, expiry_date: '2026-04-01' })).toEqual({})
+    expect(validateCredentialForm({ ...base, issued_date: '2026-05-01' })).toEqual({})
+  })
+  it('reports every bad field at once, in screen order (type, name, expiry)', () => {
+    const errs = validateCredentialForm({ type: 'x', name: '', issued_date: '2026-05-01', expiry_date: '2026-01-01' })
+    expect(Object.keys(errs)).toEqual(['type', 'name', 'expiry_date'])
+  })
+  it('changing type keeps a typed name but replaces the old default', () => {
+    const typed = { ...emptyCredentialForm(), name: 'DC SPO license' }
+    expect(withCredentialType(typed, 'cpr').name).toBe('DC SPO license')
+    expect(withCredentialType(emptyCredentialForm(), 'cpr').name).toBe(typeLabel('cpr'))
   })
 })
 

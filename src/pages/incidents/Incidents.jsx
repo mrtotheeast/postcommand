@@ -8,6 +8,10 @@ import { isNative } from '../../lib/platform'
 import Icon from '../../components/ui/Icon'
 import { useToast } from '../../components/ui/Toast'
 import { EmployeeCombobox, SiteCombobox } from '../../components/ui/Combobox'
+import { FormField, RequiredMark } from '../../components/ui/FormField'
+import { useFieldErrors } from '../../hooks/useFieldErrors'
+import { requireText } from '../../lib/formErrors'
+import { readableError } from '../../lib/dbErrors'
 
 const INCIDENT_TYPES = [
   'Trespass','Theft','Vandalism','Assault','Disturbance','Suspicious Person',
@@ -195,6 +199,7 @@ function IncidentForm({profile,onClose,onSaved}) {
   const [saving,setSaving] = useState(false)
   const [cadNumber] = useState(() => generateCAD())
   const [error,setError]   = useState(null)
+  const fe = useFieldErrors()
   const [sites,setSites]   = useState([])
   const [employees,setEmployees] = useState([])
   const [form,setForm] = useState({
@@ -244,6 +249,7 @@ function IncidentForm({profile,onClose,onSaved}) {
       const {data,error:fnErr}=await supabase.functions.invoke('ai-assistant',{body:{messages:[{role:'user',content:prompt}]}})
       if(fnErr)throw fnErr
       set('narrative',data.content?.[0]?.text||'')
+      fe.clear('narrative')
       setStep(3)
     } catch(e){setError('AI generation failed. Please write manually.')}
     setAiLoading(false)
@@ -261,11 +267,30 @@ function IncidentForm({profile,onClose,onSaved}) {
     setAiLoading(false)
   }
 
+  // Step 0 fields (type, date and time). Also used by the guided NEXT button.
+  function basicErrors() {
+    const when = form.occurred_at ? new Date(form.occurred_at) : null
+    return {
+      incident_type: requireText(form.incident_type, 'Choose the incident type.'),
+      occurred_at: !form.occurred_at ? 'Enter the date and time it happened.'
+        : isNaN(when.getTime()) ? 'Enter a valid date and time.'
+        : when.getTime() > Date.now() + 5 * 60 * 1000 ? 'The date and time cannot be in the future.' : null,
+    }
+  }
+
+  function next() {
+    setError(null)
+    if (step === 0 && !fe.check(basicErrors())) return
+    setStep(s => s + 1)
+  }
+
   async function submit(asDraft=false) {
-    if(!form.incident_type){setError('Incident type required.');return}
-    if(!form.occurred_at){setError('Date and time required.');return}
-    if(!form.narrative.trim()){setError('Narrative required.');return}
-    setSaving(true);setError(null)
+    setError(null)
+    const basic = basicErrors()
+    const map = { ...basic, narrative: requireText(form.narrative, 'Write the narrative before saving.') }
+    if (mode === 'guided' && (basic.incident_type || basic.occurred_at)) setStep(0)
+    if (!fe.check(map)) return
+    setSaving(true)
     let ok = false
     try {
       const now=new Date()
@@ -296,7 +321,7 @@ function IncidentForm({profile,onClose,onSaved}) {
         status:asDraft?'draft':'submitted',submitted_at:asDraft?null:now.toISOString(),
         submitted_by:asDraft?null:(empData?.id||null),retain_until:retainUntil.toISOString().split('T')[0]
       })
-      if(insErr){setError(insErr.message);return}
+      if(insErr){setError(readableError(insErr,{fallback:'Could not save this report. Please try again.'}));return}
       toast('Incident report saved')
       if (!asDraft) {
         supabase.functions.invoke('send-push', {
@@ -304,7 +329,7 @@ function IncidentForm({profile,onClose,onSaved}) {
         }).catch(() => {})
       }
       ok = true
-    } catch(e){setError(e.message)}
+    } catch(e){setError(readableError(e,{fallback:'Could not save this report. Please try again.'}))}
     finally {
       setSaving(false)
       if (ok) onSaved()
@@ -342,8 +367,8 @@ function IncidentForm({profile,onClose,onSaved}) {
             <div><div style={{fontSize:'14px',fontWeight:700,color:'var(--text-primary)',marginBottom:'2px'}}>{STEPS[step]?.title}</div><div style={{fontSize:'12px',color:'var(--text-muted)'}}>{STEPS[step]?.sub}</div></div>
 
             {step===0&&<>
-              <div><label style={lbl}>Incident Type *</label><select value={form.incident_type} onChange={e=>set('incident_type',e.target.value)} style={inp}><option value="">Select...</option>{INCIDENT_TYPES.map(t=><option key={t} value={t}>{t}</option>)}</select></div>
-              <div><label style={lbl}>Date & Time *</label><input type="datetime-local" value={form.occurred_at} onChange={e=>set('occurred_at',e.target.value)} style={inp}/></div>
+              <FormField label="Incident Type" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('incident_type')}><select value={form.incident_type} onChange={e=>set('incident_type',e.target.value)} style={inp}><option value="">Select...</option>{INCIDENT_TYPES.map(t=><option key={t} value={t}>{t}</option>)}</select></FormField>
+              <FormField label="Date & Time" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('occurred_at')}><input type="datetime-local" value={form.occurred_at} onChange={e=>set('occurred_at',e.target.value)} style={inp}/></FormField>
               <div><label style={lbl}>Site</label><SiteCombobox sites={sites} value={form.site_id} onChange={v=>set('site_id',v)} placeholder={sites.length===0?'No sites available':'Select site...'} aria-label="Site"/></div>
               <div><label style={lbl}>Specific Location</label><input type="text" value={form.location_detail} onChange={e=>set('location_detail',e.target.value)} placeholder="e.g. North parking lot..." style={inp}/></div>
               {employees.length>0&&<div>
@@ -385,14 +410,14 @@ function IncidentForm({profile,onClose,onSaved}) {
 
             {step===3&&<>
               <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:'4px'}}>
-                <label style={{...lbl,margin:0}}>Narrative *</label>
+                <label style={{...lbl,margin:0}}>Narrative<RequiredMark /></label>
                 <div style={{display:'flex',gap:'8px'}}>
                   <button onClick={generateNarrative} disabled={aiLoading} style={{display:'flex',alignItems:'center',gap:'6px',background:'var(--accent-bg)',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-sm)',color:'var(--accent)',fontSize:'11px',fontFamily:'var(--font-condensed)',fontWeight:700,cursor:'pointer',padding:'0 10px',height:'32px'}}><Icon name="star" size={13}/>{aiLoading?'GENERATING...':'GENERATE'}</button>
                   {form.narrative&&<button onClick={polishNarrative} disabled={aiLoading} style={{display:'flex',alignItems:'center',gap:'6px',background:'var(--bg-card)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-sm)',color:'var(--text-secondary)',fontSize:'11px',fontFamily:'var(--font-condensed)',fontWeight:700,cursor:'pointer',padding:'0 10px',height:'32px'}}><Icon name="edit" size={13}/>{aiLoading?'...':'POLISH'}</button>}
                 </div>
               </div>
               {aiLoading&&<div style={{background:'var(--accent-bg)',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-md)',padding:'12px 16px',fontSize:'13px',color:'var(--accent)',display:'flex',alignItems:'center',gap:'10px'}}><Icon name="star" size={15}/>AI is writing your report...</div>}
-              <textarea value={form.narrative} onChange={e=>set('narrative',e.target.value)} rows={10} placeholder="Narrative will appear here after generation..." style={{...ta,minHeight:'200px'}}/>
+              <FormField style={{marginBottom:0}} {...fe.field('narrative')}><textarea aria-label="Narrative" value={form.narrative} onChange={e=>set('narrative',e.target.value)} rows={10} placeholder="Narrative will appear here after generation..." style={{...ta,minHeight:'200px'}}/></FormField>
               <div style={{fontSize:'11px',color:'var(--text-muted)',padding:'8px 12px',background:'var(--bg-card)',borderRadius:'var(--radius-sm)',border:'1px solid var(--border)'}}>Review carefully. You are responsible for accuracy.</div>
             </>}
 
@@ -453,8 +478,8 @@ function IncidentForm({profile,onClose,onSaved}) {
 
           {mode==='freeform'&&<>
             <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'14px'}}>
-              <div><label style={lbl}>Incident Type *</label><select value={form.incident_type} onChange={e=>set('incident_type',e.target.value)} style={inp}><option value="">Select...</option>{INCIDENT_TYPES.map(t=><option key={t} value={t}>{t}</option>)}</select></div>
-              <div><label style={lbl}>Date & Time *</label><input type="datetime-local" value={form.occurred_at} onChange={e=>set('occurred_at',e.target.value)} style={inp}/></div>
+              <FormField label="Incident Type" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('incident_type')}><select value={form.incident_type} onChange={e=>set('incident_type',e.target.value)} style={inp}><option value="">Select...</option>{INCIDENT_TYPES.map(t=><option key={t} value={t}>{t}</option>)}</select></FormField>
+              <FormField label="Date & Time" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('occurred_at')}><input type="datetime-local" value={form.occurred_at} onChange={e=>set('occurred_at',e.target.value)} style={inp}/></FormField>
             </div>
             <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'14px'}}>
               <div><label style={lbl}>Site</label><SiteCombobox sites={sites} value={form.site_id} onChange={v=>set('site_id',v)} placeholder={sites.length===0?'No sites available':'Select site...'} aria-label="Site"/></div>
@@ -462,10 +487,10 @@ function IncidentForm({profile,onClose,onSaved}) {
             </div>
             <div>
               <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:'6px'}}>
-                <label style={{...lbl,margin:0}}>Narrative *</label>
+                <label style={{...lbl,margin:0}}>Narrative<RequiredMark /></label>
                 <button onClick={polishNarrative} disabled={aiLoading||!form.narrative.trim()} style={{display:'flex',alignItems:'center',gap:'6px',background:'var(--accent-bg)',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-sm)',color:'var(--accent)',fontSize:'11px',fontFamily:'var(--font-condensed)',fontWeight:700,cursor:'pointer',padding:'0 10px',height:'32px',opacity:!form.narrative.trim()?0.5:1}}><Icon name="star" size={13}/>{aiLoading?'POLISHING...':'AI POLISH'}</button>
               </div>
-              <textarea value={form.narrative} onChange={e=>set('narrative',e.target.value)} rows={8} placeholder="Write your incident narrative here..." style={{...ta,minHeight:'180px'}}/>
+              <FormField style={{marginBottom:0}} {...fe.field('narrative')}><textarea aria-label="Narrative" value={form.narrative} onChange={e=>set('narrative',e.target.value)} rows={8} placeholder="Write your incident narrative here..." style={{...ta,minHeight:'180px'}}/></FormField>
             </div>
             <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'14px'}}>
               <div><label style={lbl}>Subject Name</label><input type="text" value={form.subject_name} onChange={e=>set('subject_name',e.target.value)} style={inp}/></div>
@@ -484,7 +509,7 @@ function IncidentForm({profile,onClose,onSaved}) {
           {mode==='guided'?(
             <div style={{display:'flex',gap:'10px'}}>
               {step>0&&<button onClick={()=>setStep(s=>s-1)} style={{flex:1,height:'44px',background:'transparent',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',color:'var(--text-secondary)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer'}}>BACK</button>}
-              {step<3?<button onClick={()=>{setError(null);setStep(s=>s+1)}} style={{flex:2,height:'44px',background:'var(--accent)',border:'none',borderRadius:'var(--radius-md)',color:'var(--text-inverse)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,letterSpacing:'1px',cursor:'pointer'}}>NEXT</button>:(
+              {step<3?<button onClick={next} style={{flex:2,height:'44px',background:'var(--accent)',border:'none',borderRadius:'var(--radius-md)',color:'var(--text-inverse)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,letterSpacing:'1px',cursor:'pointer'}}>NEXT</button>:(
                 <div style={{flex:2,display:'flex',gap:'8px'}}>
                   <button onClick={()=>submit(true)} disabled={saving} style={{flex:1,height:'44px',background:'transparent',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',color:'var(--text-secondary)',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,cursor:'pointer'}}>DRAFT</button>
                   <button onClick={()=>submit(false)} disabled={saving} style={{flex:2,height:'44px',background:'var(--accent)',border:'none',borderRadius:'var(--radius-md)',color:'var(--text-inverse)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,letterSpacing:'1px',cursor:'pointer'}}>{saving?'SUBMITTING...':'SUBMIT'}</button>

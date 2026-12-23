@@ -21,6 +21,9 @@ export default function Combobox({
   maxResults = 50,
   id,
   'aria-label': ariaLabel,
+  'aria-invalid': ariaInvalid,
+  'aria-required': ariaRequired,
+  'aria-describedby': ariaDescribedBy,
   style,
   inputStyle,
 }) {
@@ -77,6 +80,9 @@ export default function Combobox({
         type="text"
         role="combobox"
         aria-label={ariaLabel}
+        aria-invalid={ariaInvalid || undefined}
+        aria-required={ariaRequired || undefined}
+        aria-describedby={ariaDescribedBy}
         aria-expanded={open}
         aria-controls={listId}
         aria-autocomplete="list"
@@ -94,6 +100,7 @@ export default function Combobox({
           background:'var(--bg-input)', border:'1px solid var(--border)', borderRadius:'var(--radius-sm)',
           color:'var(--text-primary)', fontSize: mobile ? '16px' : '13px', outline:'none', fontFamily:'var(--font-body)',
           minHeight:'40px', ...inputStyle,
+          ...(ariaInvalid ? { borderColor:'var(--color-danger)', boxShadow:'0 0 0 1px var(--color-danger)' } : {}),
         }}
       />
       {clearable && selected && !disabled && (

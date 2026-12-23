@@ -12,6 +12,10 @@ import { useToast } from '../../components/ui/Toast'
 import { canAddOfficer, NPS_COMPANY_ID } from '../../lib/plans'
 import { createEmployeeSideRows } from '../../lib/employeeData'
 import UpgradeModal from '../../components/ui/UpgradeModal'
+import { FormField } from '../../components/ui/FormField'
+import { useFieldErrors } from '../../hooks/useFieldErrors'
+import { requireText, requireEmail } from '../../lib/formErrors'
+import { readableError } from '../../lib/dbErrors'
 
 const ROLE_COLORS = {
   super_admin:{bg:'rgba(201,162,39,0.15)',color:'#c9a227'},chief:{bg:'rgba(201,162,39,0.15)',color:'#c9a227'},
@@ -31,17 +35,12 @@ const STATUS_LABELS = { active:'Active', inactive:'Inactive', probation:'Probati
 const STATUS_FILTERS = [['all','All'],['active','Active'],['suspended','Suspended'],['on_leave','On Leave'],['inactive','Inactive'],['terminated','Terminated'],['archived','Archived']]
 const matchesStatusFilter = (status, f) => f === 'all' ? status !== 'archived' : f === 'active' ? (status === 'active' || status === 'probation') : status === f
 
+// Database errors in plain English (shared rules in lib/dbErrors).
 function friendlyError(err) {
   const msg = err?.message || ''
-  if (msg.includes('duplicate key') || msg.includes('unique constraint') || msg.includes('already exists')) {
-    if (msg.includes('email')) return 'An employee with this email already exists.'
-    if (msg.includes('employee_id_number')) return 'An employee with this ID number already exists.'
-    return 'This record already exists.'
-  }
-  if (msg.includes('permission denied') || msg.includes('not authorized')) return 'You do not have permission to perform this action.'
-  if (msg.includes('violates not-null') || msg.includes('null value')) return 'Please fill in all required fields.'
-  if (msg.includes('network') || msg.includes('fetch')) return 'Connection error. Please check your internet and try again.'
-  return 'Something went wrong. Please try again.'
+  if (/duplicate key|unique constraint|already exists/i.test(msg) && /email/i.test(msg)) return 'An employee with this email already exists.'
+  if (/duplicate key|unique constraint|already exists/i.test(msg) && /employee_id_number/i.test(msg)) return 'An employee with this ID number already exists.'
+  return readableError(err)
 }
 
 export default function Personnel() {
@@ -865,6 +864,7 @@ function AddEmployeeModal({ companyId, onClose, onSaved }) {
   const [savedEmp, setSavedEmp] = useState(null)
   const [inviteNow, setInviteNow] = useState(true)
   const [inviteResult, setInviteResult] = useState(null)   // { ok, text } after an invite attempt
+  const fe = useFieldErrors()
 
   function setF(k,v) { setForm(p=>({...p,[k]:v})) }
   const foc = e => { e.target.style.borderColor='var(--border-focus)' }
@@ -873,12 +873,14 @@ function AddEmployeeModal({ companyId, onClose, onSaved }) {
   const lbl = { fontSize:'11px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'5px' }
 
   async function save() {
-    // Validate required fields
-    if (!form.first_name.trim()) { setError('First name is required.'); return }
-    if (!form.last_name.trim())  { setError('Last name is required.'); return }
-    if (!form.email.trim())      { setError('Email is required.'); return }
-    if (!form.role)              { setError('Role is required.'); return }
-    if (!companyId)              { setError('Company ID missing — please refresh and try again.'); return }
+    setError(null)
+    if (!fe.check({
+      first_name: requireText(form.first_name, 'Enter a first name.'),
+      last_name:  requireText(form.last_name, 'Enter a last name.'),
+      email:      requireEmail(form.email),
+      role:       requireText(form.role, 'Choose a role.'),
+    })) return
+    if (!companyId) { setError('Your company could not be found. Refresh the page and try again.'); return }
 
     setSaving(true); setError(null)
     try {
@@ -917,7 +919,9 @@ function AddEmployeeModal({ companyId, onClose, onSaved }) {
       }
       setTimeout(() => { onSaved() }, 2500)
     } catch(e) {
-      setError(friendlyError(e))
+      const msg = friendlyError(e)
+      if (msg === 'An employee with this email already exists.') fe.setError('email', msg)
+      else setError(msg)
     } finally {
       setSaving(false)
     }
@@ -967,12 +971,11 @@ function AddEmployeeModal({ companyId, onClose, onSaved }) {
           <>
             {error && <div style={{background:'var(--color-danger-bg)',border:'1px solid rgba(192,57,43,0.3)',borderRadius:'var(--radius-sm)',padding:'10px 14px',fontSize:'13px',color:'var(--color-danger)',marginBottom:'16px'}}>{error}</div>}
             <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'12px',marginBottom:'12px'}}>
-              <div><div style={lbl}>First Name *</div><input style={inp} value={form.first_name} onChange={e=>setF('first_name',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Jane"/></div>
-              <div><div style={lbl}>Last Name *</div><input style={inp} value={form.last_name} onChange={e=>setF('last_name',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Smith"/></div>
-              <div><div style={lbl}>Email *</div><input style={inp} type="email" value={form.email} onChange={e=>setF('email',e.target.value)} onFocus={foc} onBlur={blr} placeholder="jane@company.com"/>
-                {inviteNow && form.email.trim() && <div style={{fontSize:'11px',color:'var(--text-muted)',marginTop:'5px'}}>Invite will be sent to {form.email.trim()}</div>}</div>
+              <FormField label="First Name" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('first_name')}><input style={inp} value={form.first_name} onChange={e=>setF('first_name',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Jane"/></FormField>
+              <FormField label="Last Name" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('last_name')}><input style={inp} value={form.last_name} onChange={e=>setF('last_name',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Smith"/></FormField>
+              <FormField label="Email" required labelStyle={lbl} style={{marginBottom:0}} hint={inviteNow && form.email.trim() ? `Invite will be sent to ${form.email.trim()}` : null} {...fe.field('email')}><input style={inp} type="email" value={form.email} onChange={e=>setF('email',e.target.value)} onFocus={foc} onBlur={blr} placeholder="jane@company.com"/></FormField>
               <div><div style={lbl}>Phone</div><input style={inp} value={form.phone_number} onChange={e=>setF('phone_number',e.target.value)} onFocus={foc} onBlur={blr} placeholder="(555) 000-0000"/></div>
-              <div><div style={lbl}>Role *</div><select style={{...inp,cursor:'pointer'}} value={form.role} onChange={e=>setF('role',e.target.value)} onFocus={foc} onBlur={blr}>{roleOptions.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select></div>
+              <FormField label="Role" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('role')}><select style={{...inp,cursor:'pointer'}} value={form.role} onChange={e=>setF('role',e.target.value)} onFocus={foc} onBlur={blr}>{roleOptions.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select></FormField>
               <div><div style={lbl}>Position Title</div><input style={inp} value={form.position_title} onChange={e=>setF('position_title',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Security Officer"/></div>
               <div><div style={lbl}>Status</div><select style={{...inp,cursor:'pointer'}} value={form.status} onChange={e=>setF('status',e.target.value)}><option value="active">Active</option><option value="probation">Probation</option><option value="inactive">Inactive</option></select></div>
               <div><div style={lbl}>Employment Type</div><select style={{...inp,cursor:'pointer'}} value={form.employment_type} onChange={e=>setF('employment_type',e.target.value)}><option value="full_time">Full Time</option><option value="part_time">Part Time</option><option value="contract">Contract</option></select></div>

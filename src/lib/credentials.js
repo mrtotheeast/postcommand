@@ -12,8 +12,15 @@ export const CREDENTIAL_TYPES = ['firearms', 'guard_card', 'cpr', 'first_aid', '
 
 export const CREDENTIAL_COLUMNS = 'id,company_id,employee_id,credential_type,credential_name,credential_number,issue_date,expiry_date,issuing_authority,notes,status,verification_url,source'
 
+// Name is required; it is pre-filled from the type (except "Other", which the user names).
 export function emptyCredentialForm() {
-  return { type: 'guard_card', name: '', number: '', issued_date: '', expiry_date: '', issuing_authority: '', notes: '' }
+  return { type: 'guard_card', name: typeLabel('guard_card'), number: '', issued_date: '', expiry_date: '', issuing_authority: '', notes: '' }
+}
+
+// Change the type, keeping a name the user typed; replace a name that was only the old type's default.
+export function withCredentialType(form, type) {
+  const wasDefault = !String(form.name || '').trim() || form.name === typeLabel(form.type)
+  return { ...form, type, name: wasDefault ? (type === 'other' ? '' : typeLabel(type)) : form.name }
 }
 
 // "guard_card" -> "Guard card"
@@ -28,14 +35,15 @@ function todayStr(now = new Date()) {
 
 const blank = v => { const t = String(v ?? '').trim(); return t || null }
 
-// Problems that stop the form from saving (empty list when valid).
+// Field errors for the Add Credential form, in screen order: { field: message }.
+// Empty object when valid.
 export function validateCredentialForm(form) {
-  const problems = []
-  if (!CREDENTIAL_TYPES.includes(form?.type)) problems.push('Choose a credential type.')
-  if (form?.type === 'other' && !blank(form?.name)) problems.push('Enter a name for this credential.')
+  const errors = {}
+  if (!CREDENTIAL_TYPES.includes(form?.type)) errors.type = 'Choose a credential type.'
+  if (!blank(form?.name)) errors.name = form?.type === 'other' ? 'Enter a name for this credential, for example "Baton certification".' : 'Enter a name for this credential.'
   const issued = blank(form?.issued_date), expiry = blank(form?.expiry_date)
-  if (issued && expiry && expiry < issued) problems.push('The expiry date is before the issued date.')
-  return problems
+  if (issued && expiry && expiry < issued) errors.expiry_date = 'The expiry date cannot be before the issue date.'
+  return errors
 }
 
 // Form fields -> a new `credential` row.

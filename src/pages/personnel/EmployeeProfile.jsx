@@ -15,7 +15,11 @@ import { DOCUMENT_TYPES, MEDICAL_TYPE_HINT, documentTypeLabel, isMedicalType } f
 import { BUCKETS, buildPath, uploadFile, SignedLink } from '../../lib/storageFiles'
 import UploadFormatNote from '../../components/ui/UploadFormatNote'
 import { assignTraining, loadQuizForEdit } from '../../lib/trainingData'
-import { CREDENTIAL_TYPES, CREDENTIAL_COLUMNS, emptyCredentialForm, typeLabel, validateCredentialForm, credentialFromForm, credentialState, sortCredentials, credentialTitle, isFromHub, canRevoke, safeVerificationUrl, formatDay } from '../../lib/credentials'
+import { FormField } from '../../components/ui/FormField'
+import { useFieldErrors } from '../../hooks/useFieldErrors'
+import { readableError } from '../../lib/dbErrors'
+import { requireText, requireEmail } from '../../lib/formErrors'
+import { CREDENTIAL_TYPES, CREDENTIAL_COLUMNS, emptyCredentialForm, withCredentialType, typeLabel, validateCredentialForm, credentialFromForm, credentialState, sortCredentials, credentialTitle, isFromHub, canRevoke, safeVerificationUrl, formatDay } from '../../lib/credentials'
 import { assignBlockReason } from '../../lib/trainingQuiz'
 import { assignmentStatusMeta } from '../../lib/trainingStatus'
 
@@ -236,6 +240,7 @@ function CredentialsTab({emp, canEdit}) {
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState(null)
   const [revoking, setRevoking] = useState(null)
+  const fe = useFieldErrors()
 
   useEffect(() => { load() }, [emp.id])
 
@@ -249,11 +254,11 @@ function CredentialsTab({emp, canEdit}) {
   }
 
   async function save() {
-    const problems = validateCredentialForm(form)
-    if (problems.length) { setSaveError(problems[0]); return }
-    setSaving(true); setSaveError(null)
+    setSaveError(null)
+    if (!fe.check(validateCredentialForm(form))) return
+    setSaving(true)
     const { error } = await supabase.from('credential').insert(credentialFromForm(form, { companyId: emp.company_id, employeeId: emp.id }))
-    if (error) { setSaveError(friendlyError(error)); setSaving(false); return }
+    if (error) { setSaveError(readableError(error, { fallback: 'Could not save this credential. Please try again.' })); setSaving(false); return }
     setSaving(false); setShowAdd(false); setForm(emptyCredentialForm()); toast('Credential added'); load()
   }
 
@@ -287,18 +292,18 @@ function CredentialsTab({emp, canEdit}) {
       {showAdd && (
         <div style={{background:'var(--bg-surface)',border:'1px solid var(--border)',borderRadius:'var(--radius-md)',padding:'16px',marginBottom:'16px'}}>
           {saveError && <div role="alert" style={{padding:'8px 12px',borderRadius:'var(--radius-sm)',marginBottom:'10px',fontSize:'12px',background:'var(--color-danger-bg)',color:'var(--color-danger)',border:'1px solid rgba(192,57,43,0.3)'}}>{saveError}</div>}
-          <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px',marginBottom:'10px'}}>
-            <div><div style={lbl}>Type</div><select style={{...inp,cursor:'pointer'}} value={form.type} onChange={e=>setForm(p=>({...p,type:e.target.value}))}>{CREDENTIAL_TYPES.map(t=><option key={t} value={t}>{typeLabel(t)}</option>)}</select></div>
-            <div><div style={lbl}>Name{form.type==='other'?' *':''}</div><input style={inp} value={form.name} onChange={e=>setForm(p=>({...p,name:e.target.value}))} placeholder={form.type==='other'?'e.g. Baton certification':`Defaults to "${typeLabel(form.type)}"`}/></div>
-            <div><div style={lbl}>Number / ID</div><input style={inp} value={form.number} onChange={e=>setForm(p=>({...p,number:e.target.value}))} placeholder="License or cert number"/></div>
-            <div><div style={lbl}>Issuing Authority</div><input style={inp} value={form.issuing_authority} onChange={e=>setForm(p=>({...p,issuing_authority:e.target.value}))} placeholder="State board, agency..."/></div>
-            <div><div style={lbl}>Issued Date</div><input style={inp} type="date" value={form.issued_date} onChange={e=>setForm(p=>({...p,issued_date:e.target.value}))}/></div>
-            <div><div style={lbl}>Expiry Date</div><input style={inp} type="date" value={form.expiry_date} onChange={e=>setForm(p=>({...p,expiry_date:e.target.value}))}/></div>
-            <div style={{gridColumn:'1/-1'}}><div style={lbl}>Notes</div><input style={inp} value={form.notes} onChange={e=>setForm(p=>({...p,notes:e.target.value}))}/></div>
+          <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'0 10px',marginBottom:'4px'}}>
+            <FormField label="Type" required labelStyle={lbl} {...fe.field('type')}><select style={{...inp,cursor:'pointer'}} value={form.type} onChange={e=>setForm(p=>withCredentialType(p,e.target.value))}>{CREDENTIAL_TYPES.map(t=><option key={t} value={t}>{typeLabel(t)}</option>)}</select></FormField>
+            <FormField label="Name" required labelStyle={lbl} {...fe.field('name')}><input style={inp} value={form.name} onChange={e=>setForm(p=>({...p,name:e.target.value}))} placeholder={form.type==='other'?'e.g. Baton certification':typeLabel(form.type)}/></FormField>
+            <FormField label="Number / ID" labelStyle={lbl} {...fe.field('number')}><input style={inp} value={form.number} onChange={e=>setForm(p=>({...p,number:e.target.value}))} placeholder="License or cert number"/></FormField>
+            <FormField label="Issuing Authority" labelStyle={lbl} {...fe.field('issuing_authority')}><input style={inp} value={form.issuing_authority} onChange={e=>setForm(p=>({...p,issuing_authority:e.target.value}))} placeholder="State board, agency..."/></FormField>
+            <FormField label="Issued Date" labelStyle={lbl} {...fe.field('issued_date')}><input style={inp} type="date" value={form.issued_date} onChange={e=>{ fe.clear('expiry_date'); setForm(p=>({...p,issued_date:e.target.value})) }}/></FormField>
+            <FormField label="Expiry Date" labelStyle={lbl} {...fe.field('expiry_date')}><input style={inp} type="date" value={form.expiry_date} onChange={e=>setForm(p=>({...p,expiry_date:e.target.value}))}/></FormField>
+            <FormField label="Notes" labelStyle={lbl} style={{gridColumn:'1/-1'}} {...fe.field('notes')}><input style={inp} value={form.notes} onChange={e=>setForm(p=>({...p,notes:e.target.value}))}/></FormField>
           </div>
           <div style={{display:'flex',gap:'8px'}}>
             <button onClick={save} disabled={saving} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent)',color:'var(--text-inverse)',border:'none',borderRadius:'var(--radius-sm)',padding:'0 16px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,cursor:'pointer',opacity:saving?0.6:1}}><Icon name="save" size={13}/>{saving?'SAVING...':'SAVE'}</button>
-            <button onClick={()=>{setShowAdd(false);setSaveError(null)}} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'transparent',color:'var(--text-secondary)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',cursor:'pointer'}}>CANCEL</button>
+            <button onClick={()=>{setShowAdd(false);setSaveError(null);fe.reset()}} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'transparent',color:'var(--text-secondary)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',cursor:'pointer'}}>CANCEL</button>
           </div>
         </div>
       )}
@@ -431,11 +436,18 @@ function EmpEditModal({ emp, onClose, onSaved }) {
     hire_date: emp.hire_date||'', notes: emp.notes||'', employee_id_number: emp.employee_id_number||'',
   })
   const [saving, setSaving] = useState(false)
+  const fe = useFieldErrors()
   function setF(k,v) { setForm(p=>({...p,[k]:v})) }
   const inp = {background:'var(--bg-input)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'9px 12px',fontSize:'13px',color:'var(--text-primary)',outline:'none',width:'100%',fontFamily:'var(--font-body)'}
   const lbl = {fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'4px'}
 
   async function save() {
+    if (!fe.check({
+      first_name: requireText(form.first_name, 'Enter a first name.'),
+      last_name: requireText(form.last_name, 'Enter a last name.'),
+      // Optional, but must be valid; app access needs one (the invite goes by email).
+      email: form.has_app_access && !form.email.trim() ? 'Enter an email address. App access needs one.' : requireEmail(form.email, { required: false }),
+    })) return
     setSaving(true)
     const phone = form.phone_number.trim()||null
     const notes = form.notes.trim()||null
@@ -458,7 +470,7 @@ function EmpEditModal({ emp, onClose, onSaved }) {
       if (emp.hasPrivate && phone !== (emp.phone_number||null)) await saveEmployeePrivate(emp.id, { phone_number: phone }, emp.company_id)
       if (emp.hasHr && notes !== (emp.notes||null)) await saveEmployeeHr(emp.id, { notes }, emp.company_id)
     } catch (e) {
-      toast(dbErrorMessage(e), 'error')
+      toast(readableError(e, { fallback: 'Could not save the changes. Please try again.' }), 'error')
       setSaving(false)
       return
     }
@@ -492,9 +504,9 @@ function EmpEditModal({ emp, onClose, onSaved }) {
         </div>
         <div style={{padding:'20px',flex:1,display:'flex',flexDirection:'column',gap:'12px'}}>
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px'}}>
-            <div><div style={lbl}>First Name</div><input style={inp} value={form.first_name} onChange={e=>setF('first_name',e.target.value)}/></div>
-            <div><div style={lbl}>Last Name</div><input style={inp} value={form.last_name} onChange={e=>setF('last_name',e.target.value)}/></div>
-            <div><div style={lbl}>Email</div><input style={inp} type="email" value={form.email} onChange={e=>setF('email',e.target.value)}/></div>
+            <FormField label="First Name" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('first_name')}><input style={inp} value={form.first_name} onChange={e=>setF('first_name',e.target.value)}/></FormField>
+            <FormField label="Last Name" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('last_name')}><input style={inp} value={form.last_name} onChange={e=>setF('last_name',e.target.value)}/></FormField>
+            <FormField label="Email" labelStyle={lbl} style={{marginBottom:0}} {...fe.field('email')}><input style={inp} type="email" value={form.email} onChange={e=>setF('email',e.target.value)}/></FormField>
             {emp.hasPrivate && <div><div style={lbl}>Phone</div><input style={inp} value={form.phone_number} onChange={e=>setF('phone_number',e.target.value)}/></div>}
             <div><div style={lbl}>Position Title</div><input style={inp} value={form.position_title} onChange={e=>setF('position_title',e.target.value)}/></div>
             <div><div style={lbl}>Employee ID</div><input style={inp} value={form.employee_id_number} onChange={e=>setF('employee_id_number',e.target.value)}/></div>
@@ -508,7 +520,7 @@ function EmpEditModal({ emp, onClose, onSaved }) {
               <input type="checkbox" checked={form.is_armed} onChange={e=>setF('is_armed',e.target.checked)} style={{accentColor:'var(--accent)',width:'16px',height:'16px'}}/>Armed
             </label>
             <label style={{display:'flex',alignItems:'center',gap:'8px',fontSize:'13px',color:'var(--text-primary)',cursor:'pointer'}}>
-              <input type="checkbox" checked={form.has_app_access} onChange={e=>setF('has_app_access',e.target.checked)} style={{accentColor:'var(--accent)',width:'16px',height:'16px'}}/>App Access
+              <input type="checkbox" checked={form.has_app_access} onChange={e=>{ fe.clear('email'); setF('has_app_access',e.target.checked) }} style={{accentColor:'var(--accent)',width:'16px',height:'16px'}}/>App Access
             </label>
           </div>
         </div>
