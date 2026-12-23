@@ -13,6 +13,7 @@ import { FormField } from '../../components/ui/FormField'
 import { useFieldErrors } from '../../hooks/useFieldErrors'
 import { requireText, requireEmail, notBefore } from '../../lib/formErrors'
 import { readableError } from '../../lib/dbErrors'
+import { invoiceLineErrors, lineIsValid, invoiceRowSendBlock } from '../../lib/invoiceRules'
 
 const STATUS = {
   draft:       { label:'Draft',       bg:'var(--border)',              color:'var(--text-muted)' },
@@ -126,6 +127,10 @@ export default function Invoices() {
   }), [invoices, search, filterStatus, tileFilter])
 
   async function updateStatus(id, status) {
+    if (status === 'sent') {
+      const reason = invoiceRowSendBlock(invoices.find(i => i.id === id))
+      if (reason) { toast(reason, 'error'); return }
+    }
     try {
       const { error } = await supabase.from('invoice').update({ status }).eq('id', id).eq('company_id', profile.company_id)
       if (error) throw error
@@ -147,6 +152,8 @@ export default function Invoices() {
 
   async function sendInvoice(inv) {
     if (!inv.client_email) return
+    const reason = invoiceRowSendBlock(inv)
+    if (reason) { toast(reason, 'error'); return }
     try {
       const { data: fnData, error: fnError } = await supabase.functions.invoke('send-email', {
         body: {
@@ -258,9 +265,11 @@ export default function Invoices() {
                 <td style={s.td} onClick={e => e.stopPropagation()}>
                   {canEdit && <div style={{ display:'flex', gap:'6px' }}>
                     {inv.status === 'draft' && (
-                      <button style={{ ...s.ghostBtn, height:'32px', padding:'0 10px', fontSize:'11px' }} onClick={() => updateStatus(inv.id,'sent')}>
-                        MARK SENT
-                      </button>
+                      <BlockedTip reason={invoiceRowSendBlock(inv)}>
+                        <button style={{ ...s.ghostBtn, height:'32px', padding:'0 10px', fontSize:'11px', ...(invoiceRowSendBlock(inv) ? DISABLED : {}) }} onClick={() => updateStatus(inv.id,'sent')} disabled={!!invoiceRowSendBlock(inv)}>
+                          MARK SENT
+                        </button>
+                      </BlockedTip>
                     )}
                     {inv.status === 'sent' && (
                       <button style={{ ...s.saveBtn, height:'32px', padding:'0 10px', fontSize:'11px' }} onClick={() => updateStatus(inv.id,'paid')}>
@@ -292,11 +301,14 @@ export default function Invoices() {
 function PdfPreviewModal({ invoice, onClose }) {
   // invoice.pdf_url now stores a private storage path, not a viewable URL, so the
   // preview always asks generate-invoice-pdf, which returns a signed URL.
+  // No PDF for an invoice without line items (the server refuses it too).
+  const noItems = !(invoice.invoice_item?.length > 0)
   const [pdfUrl, setPdfUrl]       = useState(null)
-  const [pdfLoading, setPdfLoading] = useState(true)
-  const [pdfError, setPdfError]   = useState(null)
+  const [pdfLoading, setPdfLoading] = useState(!noItems)
+  const [pdfError, setPdfError]   = useState(noItems ? 'This invoice has no line items, so there is no PDF yet. Add a line first.' : null)
 
   useEffect(() => {
+    if (noItems) return
     supabase.functions.invoke('generate-invoice-pdf', {
       body: { invoice_id: invoice.id },
     }).then(({ data, error }) => {
@@ -312,7 +324,7 @@ function PdfPreviewModal({ invoice, onClose }) {
     }).finally(() => {
       setPdfLoading(false)
     })
-  }, [invoice.id, invoice.company_id, invoice.pdf_url])
+  }, [invoice.id, invoice.company_id, invoice.pdf_url, noItems])
 
   return (
     <div style={{ ...s.overlay, zIndex:500, alignItems:'center' }} onClick={e => { if (e.target === e.currentTarget) onClose() }}>
@@ -416,7 +428,13 @@ function InvoiceFormModal({ invoices, mode, invoice, companyId, onClose, onSaved
     })
   }
   function addItem() { setItems(prev => [...prev, { ...EMPTY_ITEM, id: Date.now() }]) }
-  function removeItem(idx) { fe.reset(); setItems(prev => prev.filter((_,i) => i !== idx)) }
+  function removeItem(idx) {
+    fe.reset()
+    setItems(prev => {
+      const next = prev.filter((_,i) => i !== idx)
+      return next.length ? next : [{ ...EMPTY_ITEM, id: Date.now() }]
+    })
+  }
 
   // Field errors in screen order: header fields, then each line item.
   function validate() {
@@ -429,20 +447,7 @@ function InvoiceFormModal({ invoices, mode, invoice, companyId, onClose, onSaved
       issue_date: requireText(form.issue_date, 'Choose an issue date.'),
       due_date: notBefore(form.due_date, form.issue_date, 'The due date cannot be before the issue date.'),
     }
-    let anyLine = false
-    items.forEach((it, idx) => {
-      const desc = String(it.description ?? '').trim()
-      const qtyRaw = String(it.quantity ?? '').trim()
-      const priceRaw = String(it.unit_price ?? '').trim()
-      const qty = Number(qtyRaw), price = Number(priceRaw)
-      const touched = desc || (priceRaw !== '' && price !== 0)
-      if (desc) anyLine = true
-      map[`item_${idx}_description`] = touched && !desc ? 'Enter a description for this line, or remove it.' : null
-      map[`item_${idx}_quantity`] = desc && !(qtyRaw !== '' && qty > 0) ? 'Enter a quantity above 0.' : null
-      map[`item_${idx}_unit_price`] = desc && (priceRaw === '' || !(price >= 0)) ? 'Enter a price of 0 or more.' : null
-    })
-    if (!anyLine && items.length) map.item_0_description = map.item_0_description || 'Add at least one line item with a description.'
-    return map
+    return { ...map, ...invoiceLineErrors(items) }
   }
 
   async function pullHours() {
@@ -495,7 +500,7 @@ function InvoiceFormModal({ invoices, mode, invoice, companyId, onClose, onSaved
         invId = data.id
       }
       if (invId) {
-        const { error: itemErr } = await supabase.from('invoice_item').insert(items.filter(it => it.description.trim()).map(it => ({ invoice_id:invId, description:it.description.trim(), quantity:parseFloat(it.quantity)||1, unit_price:parseFloat(it.unit_price)||0, amount:parseFloat(it.amount)||0 })))
+        const { error: itemErr } = await supabase.from('invoice_item').insert(items.filter(lineIsValid).map(it => ({ invoice_id:invId, description:it.description.trim(), quantity:parseFloat(it.quantity)||1, unit_price:parseFloat(it.unit_price)||0, amount:parseFloat(it.amount)||0 })))
         if (itemErr) throw itemErr
         if (pendingTimesheetIds.size > 0) {
           await supabase.from('timesheet')
@@ -503,7 +508,7 @@ function InvoiceFormModal({ invoices, mode, invoice, companyId, onClose, onSaved
             .in('id', [...pendingTimesheetIds])
             .eq('company_id', companyId)
         }
-        supabase.functions.invoke('generate-invoice-pdf', { body: { invoice_id:invId } }).catch(() => {})
+        if (items.some(lineIsValid)) supabase.functions.invoke('generate-invoice-pdf', { body: { invoice_id:invId } }).catch(() => {})
       }
       toast('Invoice saved')
       ok = true
@@ -674,6 +679,14 @@ function DropItem({ icon, label, sub, onClick, divider, accent, chevron }) {
   )
 }
 
+// Disabled buttons do not show a title tooltip in every browser, so the reason
+// sits on a wrapper span.
+const DISABLED = { opacity:0.45, cursor:'not-allowed' }
+function BlockedTip({ reason, children }) {
+  if (!reason) return children
+  return <span title={reason} style={{ display:'inline-flex', cursor:'not-allowed' }}>{children}</span>
+}
+
 function SplitSendButton({ inv, onSendNow, size = 'md', company }) {
   const toast = useToast()
   const [open, setOpen] = useState(false)
@@ -724,10 +737,21 @@ function SplitSendButton({ inv, onSendNow, size = 'md', company }) {
     }
   }
 
+  const blocked = invoiceRowSendBlock(inv)
   const h = size === 'sm' ? '32px' : '44px'
   const fs = size === 'sm' ? '11px' : '13px'
   const px = size === 'sm' ? '10px' : '14px'
   const base = { display:'inline-flex', alignItems:'center', background:'var(--accent)', color:'var(--text-inverse)', border:'none', fontFamily:'var(--font-condensed)', fontWeight:700, letterSpacing:'1px', cursor:'pointer', height:h, fontSize:fs }
+
+  if (blocked) {
+    return (
+      <BlockedTip reason={blocked}>
+        <button style={{ ...base, borderRadius:'var(--radius-sm)', padding:`0 ${px}`, gap:'5px', ...DISABLED }} disabled aria-label={`Send (unavailable: ${blocked})`}>
+          <Icon name="send" size={size==='sm'?12:13}/>SEND
+        </button>
+      </BlockedTip>
+    )
+  }
 
   return (
     <>
@@ -933,8 +957,8 @@ function InvoiceDetailModal({ invoice, company, onClose, onEdit, onDelete, onSta
             {company?.name && <div style={{ fontSize:'11px', color:'var(--text-muted)', marginTop:'2px', fontFamily:'var(--font-condensed)', letterSpacing:'0.5px' }}>FROM: {company.name.toUpperCase()}</div>}
           </div>
           <div style={{ display:'flex', gap:'6px', alignItems:'center' }}>
-            <button style={{ ...s.ghostBtn, height:'36px', padding:'0 12px', fontSize:'12px' }} onClick={() => setShowPdfPreview(true)}><Icon name="eye" size={14} />PREVIEW</button>
-            <button style={{ ...s.ghostBtn, height:'36px', padding:'0 12px', fontSize:'12px' }} onClick={() => exportInvoicePDF(invoice, items, company)}><Icon name="download" size={14} />PDF</button>
+            <BlockedTip reason={items.length ? null : 'This invoice has no line items, so there is no PDF yet. Add a line first.'}><button style={{ ...s.ghostBtn, height:'36px', padding:'0 12px', fontSize:'12px', ...(items.length ? {} : DISABLED) }} disabled={!items.length} onClick={() => setShowPdfPreview(true)}><Icon name="eye" size={14} />PREVIEW</button></BlockedTip>
+            <BlockedTip reason={items.length ? null : 'This invoice has no line items, so there is no PDF yet. Add a line first.'}><button style={{ ...s.ghostBtn, height:'36px', padding:'0 12px', fontSize:'12px', ...(items.length ? {} : DISABLED) }} disabled={!items.length} onClick={() => exportInvoicePDF(invoice, items, company)}><Icon name="download" size={14} />PDF</button></BlockedTip>
             <button style={{ ...s.ghostBtn, height:'36px', padding:'0 12px', fontSize:'12px' }} onClick={print}><Icon name="printer" size={14} />PRINT</button>
             <button style={s.closeBtn} onClick={onClose}><Icon name="x" size={18} /></button>
           </div>
@@ -1009,7 +1033,7 @@ function InvoiceDetailModal({ invoice, company, onClose, onEdit, onDelete, onSta
           {invoice.client_email && onSend && invoice.status !== 'paid' && invoice.status !== 'void' && (
             <SplitSendButton inv={invoice} onSendNow={onSend} size="md" company={company} />
           )}
-          {invoice.status === 'draft'  && <button style={s.saveBtn}   onClick={() => onStatusChange(invoice.id,'sent')}><Icon name="send" size={13} />MARK SENT</button>}
+          {invoice.status === 'draft'  && <BlockedTip reason={invoiceRowSendBlock(invoice)}><button style={{ ...s.saveBtn, ...(invoiceRowSendBlock(invoice) ? DISABLED : {}) }} disabled={!!invoiceRowSendBlock(invoice)} onClick={() => onStatusChange(invoice.id,'sent')}><Icon name="send" size={13} />MARK SENT</button></BlockedTip>}
           {invoice.status === 'sent'   && <button style={s.saveBtn}   onClick={() => onStatusChange(invoice.id,'paid')}><Icon name="check" size={13} />MARK PAID</button>}
           {invoice.status === 'sent'   && <button style={s.dangerBtn} onClick={() => onStatusChange(invoice.id,'overdue')}><Icon name="alert-circle" size={13} />MARK OVERDUE</button>}
           {(invoice.status === 'sent' || invoice.status === 'overdue') && invoice.client_email && (

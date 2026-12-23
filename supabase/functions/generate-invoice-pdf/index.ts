@@ -71,6 +71,10 @@ serve(async (req) => {
       .single()
 
     if (invErr || !invoice) throw new HttpError(404, 'Invoice not found')
+    // No PDF for an invoice without line items.
+    if (!Array.isArray(invoice.invoice_item) || invoice.invoice_item.length === 0) {
+      throw new HttpError(422, 'This invoice has no line items. Add at least one line before creating a PDF.')
+    }
 
     const { data: company } = await supabase
       .from('company')

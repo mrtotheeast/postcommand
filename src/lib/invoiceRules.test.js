@@ -1,0 +1,108 @@
+import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { lineIsValid, invoiceLineErrors, invoiceSendBlock, invoiceRowSendBlock } from './invoiceRules'
+import { invoiceSendBlock as serverSendBlock, invoiceSendRefusal } from '../../supabase/functions/_shared/invoiceRules.ts'
+import { collectErrors } from './formErrors'
+
+const EMPTY = { description: '', quantity: 1, unit_price: 0, amount: 0 }
+const first = map => Object.keys(collectErrors(map))[0] || null
+const fn = name => readFileSync(fileURLToPath(new URL(`../../supabase/functions/${name}/index.ts`, import.meta.url)), 'utf8')
+
+describe('invoice form: line items', () => {
+  it('all lines empty: Save is refused with a message on the first line', () => {
+    const errs = invoiceLineErrors([{ ...EMPTY }, { ...EMPTY }])
+    expect(first(errs)).toBe('item_0_description')
+    expect(errs.item_0_description).toBe('Add at least one line with a description, quantity and rate.')
+  })
+
+  it('no lines at all is refused too', () => {
+    expect(first(invoiceLineErrors([]))).toBe('item_0_description')
+  })
+
+  it('a line needs a description, a quantity above 0 and a rate above 0', () => {
+    expect(lineIsValid({ description: 'Security services', quantity: 8, unit_price: 35 })).toBe(true)
+    expect(lineIsValid({ description: 'Security services', quantity: 8, unit_price: 0 })).toBe(false)
+    expect(lineIsValid({ description: 'Security services', quantity: 0, unit_price: 35 })).toBe(false)
+    expect(lineIsValid({ description: '  ', quantity: 8, unit_price: 35 })).toBe(false)
+    expect(lineIsValid({ description: 'x', quantity: '', unit_price: '35' })).toBe(false)
+  })
+
+  it('a description with a $0 rate is refused (it would make a $0.00 invoice)', () => {
+    const errs = invoiceLineErrors([{ description: 'Security services', quantity: 8, unit_price: 0 }])
+    expect(collectErrors(errs)).toEqual({ item_0_unit_price: 'Enter a rate above 0.' })
+  })
+
+  it('a rate without a description is refused', () => {
+    const errs = invoiceLineErrors([{ description: '', quantity: 1, unit_price: 50 }])
+    expect(collectErrors(errs)).toEqual({ item_0_description: 'Enter a description for this line, or remove it.' })
+  })
+
+  it('one valid line passes; untouched blank rows are ignored', () => {
+    const errs = invoiceLineErrors([{ description: 'Patrol', quantity: 4, unit_price: 40 }, { ...EMPTY }])
+    expect(collectErrors(errs)).toEqual({})
+  })
+
+  it('points at the first bad line, in screen order', () => {
+    const errs = invoiceLineErrors([{ description: 'Patrol', quantity: 4, unit_price: 40 }, { description: 'Overtime', quantity: 0, unit_price: 60 }])
+    expect(first(errs)).toBe('item_1_quantity')
+  })
+})
+
+describe('Send and Mark Sent are blocked for empty or $0.00 invoices', () => {
+  it('no items', () => {
+    expect(invoiceSendBlock({ total: 100, itemCount: 0 })).toMatch(/no line items/)
+    expect(invoiceRowSendBlock({ total: 100, invoice_item: [] })).toMatch(/no line items/)
+    expect(invoiceRowSendBlock({ total: 100 })).toMatch(/no line items/)
+  })
+  it('$0.00 total', () => {
+    expect(invoiceSendBlock({ total: 0, itemCount: 2 })).toMatch(/\$0\.00/)
+    expect(invoiceSendBlock({ total: 0.004, itemCount: 2 })).toMatch(/\$0\.00/)
+    expect(invoiceSendBlock({ total: null, itemCount: 2 })).toMatch(/\$0\.00/)
+  })
+  it('a real invoice can be sent', () => {
+    expect(invoiceRowSendBlock({ total: 320, invoice_item: [{ id: 1 }] })).toBeNull()
+  })
+  it('the server copy gives the same answers', () => {
+    const cases = [[0, 0], [100, 0], [0, 1], [0.004, 3], [12.5, 1], [null, null], ['250', '2']]
+    for (const [total, itemCount] of cases) expect(serverSendBlock({ total, itemCount })).toBe(invoiceSendBlock({ total, itemCount }))
+  })
+})
+
+describe('server-side refusal', () => {
+  function fakeDb({ count = 0, error = null } = {}) {
+    const calls = []
+    const q = { select: (...a) => { calls.push(['select', ...a]); return q }, eq: (...a) => { calls.push(['eq', ...a]); return Promise.resolve({ count, error }) } }
+    return { calls, from: t => { calls.push(['from', t]); return q } }
+  }
+
+  it('refuses an invoice with no invoice_item rows', async () => {
+    const db = fakeDb({ count: 0 })
+    await expect(invoiceSendRefusal(db, { id: 'inv1', total: 500 })).resolves.toMatch(/no line items/)
+    expect(db.calls).toContainEqual(['from', 'invoice_item'])
+    expect(db.calls).toContainEqual(['eq', 'invoice_id', 'inv1'])
+  })
+  it('refuses a $0.00 invoice that has items', async () => {
+    await expect(invoiceSendRefusal(fakeDb({ count: 2 }), { id: 'inv1', total: 0 })).resolves.toMatch(/\$0\.00/)
+  })
+  it('allows a normal invoice', async () => {
+    await expect(invoiceSendRefusal(fakeDb({ count: 2 }), { id: 'inv1', total: 320 })).resolves.toBeNull()
+  })
+  it('fails closed when the item count cannot be read', async () => {
+    await expect(invoiceSendRefusal(fakeDb({ error: { message: 'x' } }), { id: 'inv1', total: 320 })).rejects.toThrow()
+  })
+
+  it('send-email checks before every invoice email (user and scheduled paths)', () => {
+    const src = fn('send-email')
+    expect(src).toContain("import { invoiceSendRefusal } from '../_shared/invoiceRules.ts'")
+    const checks = src.match(/const refusal = await invoiceSendRefusal\(admin, inv\)\n\s*if \(refusal\) throw new HttpError\(422, refusal\)\n\s*invoice = inv/g) || []
+    expect(checks.length).toBe(2)
+    expect(src.match(/invoice = inv\b/g).length).toBe(2)   // no other way to load an invoice
+  })
+  it('scheduled sending skips empty invoices', () => {
+    expect(fn('process-scheduled-invoices')).toMatch(/invoiceSendRefusal\(supabase, invoice\)\n\s*if \(refusal\) \{ skipped\+\+; continue \}/)
+  })
+  it('generate-invoice-pdf refuses an invoice with no items', () => {
+    expect(fn('generate-invoice-pdf')).toMatch(/invoice\.invoice_item\.length === 0\) \{\n\s*throw new HttpError\(422/)
+  })
+})

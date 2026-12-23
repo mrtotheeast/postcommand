@@ -22,10 +22,13 @@
 //                                 of the company
 //     enterprise_welcome          `to` must equal the caller's own email
 //     enterprise_signup_alert     always sent to env PLATFORM_ALERT_EMAIL; `to` is ignored
+// - invoice and invoice_reminder are refused (422) when the invoice has no line
+//   items or its total is $0.00.
 // - Every interpolated value is HTML-escaped. No em dashes or emoji in the text.
 
 import { requireCaller, hasPermission, rateLimit, isServiceCall, adminClient, esc, isEmail, HttpError, json, preflight, errorResponse, APP_ORIGIN, type Caller } from '../_shared/auth.ts'
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { invoiceSendRefusal } from '../_shared/invoiceRules.ts'
 
 const INVOICE_PDF_SECONDS = 7 * 24 * 60 * 60
 
@@ -109,6 +112,8 @@ Deno.serve(async (req) => {
       if (type !== 'invoice') throw new HttpError(403, 'Forbidden')
       const { data: inv } = await admin.from('invoice').select('*').eq('id', String(data.invoice_id || '')).maybeSingle()
       if (!inv || !inv.client_email || inv.client_email.toLowerCase() !== to.toLowerCase()) throw new HttpError(403, 'Recipient not allowed')
+      const refusal = await invoiceSendRefusal(admin, inv)
+      if (refusal) throw new HttpError(422, refusal)
       invoice = inv
       companyId = inv.company_id
     } else {
@@ -134,6 +139,8 @@ Deno.serve(async (req) => {
             const ok = (inv.client_email && inv.client_email.toLowerCase() === email)
               || (inv.client_id && await clientContactInCompany(admin, companyId, email, inv.client_id))
             if (!ok) throw new HttpError(403, 'Recipient not allowed')
+            const refusal = await invoiceSendRefusal(admin, inv)
+            if (refusal) throw new HttpError(422, refusal)
             invoice = inv
           } else if (EMPLOYEE_TYPES.has(type)) {
             const needed = TYPE_PERMISSION[type]
