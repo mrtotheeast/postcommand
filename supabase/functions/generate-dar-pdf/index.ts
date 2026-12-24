@@ -158,14 +158,16 @@ serve(async (req) => {
       return new Response(JSON.stringify({ error: `Upload failed: ${uploadErr.message}` }), { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
     }
 
-    const { data: urlData } = supabase.storage.from('dar-pdfs').getPublicUrl(fileName)
-    const pdf_url = urlData?.publicUrl || null
+    // Store the path, not a URL: the bucket can be private. Readers get a
+    // signed URL (the app signs on click; send-dar signs for the email).
+    const { error: saveErr } = await supabase.from('dar').update({ pdf_url: fileName }).eq('id', dar_id).eq('company_id', companyId)
+    if (saveErr) throw new HttpError(500, 'Could not save the PDF to the report')
 
-    if (pdf_url) {
-      await supabase.from('dar').update({ pdf_url }).eq('id', dar_id).eq('company_id', companyId)
-    }
+    // Response kept compatible: pdf_url is now a short-lived signed URL.
+    const { data: signed } = await supabase.storage.from('dar-pdfs').createSignedUrl(fileName, 300)
+    const pdf_url = signed?.signedUrl || null
 
-    return new Response(JSON.stringify({ success: true, pdf_url }), {
+    return new Response(JSON.stringify({ success: true, pdf_path: fileName, pdf_url }), {
       status: 200,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     })

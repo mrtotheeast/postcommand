@@ -4,6 +4,7 @@ import { supabase } from '../../lib/supabase'
 import { withLoadTimeout } from '../../lib/withLoadTimeout'
 import { atLeast } from '../../config/roles'
 import Icon from '../../components/ui/Icon'
+import { SignedLink, BUCKETS } from '../../lib/storageFiles'
 import { useToast } from '../../components/ui/Toast'
 import { SiteCombobox } from '../../components/ui/Combobox'
 import { usePermission } from '../../hooks/usePermission'
@@ -801,11 +802,11 @@ function DarDetail({ dar, profile, onClose, onRefresh }) {
               </div>
               <div style={{ display:'flex', gap:'8px', alignItems:'center', flexShrink:0 }}>
                 {fullDar.pdf_url && (
-                  <a href={fullDar.pdf_url} target="_blank" rel="noopener noreferrer"
+                  <SignedLink bucket={BUCKETS.DAR_PDFS} path={fullDar.pdf_url} title="Open the PDF (link valid for 5 minutes)"
                     style={{ display:'inline-flex', alignItems:'center', gap:'6px', background:'var(--bg-surface)', border:'1px solid var(--border)', borderRadius:'var(--radius-sm)', padding:'0 14px', height:'36px', fontFamily:'var(--font-condensed)', fontSize:'12px', color:'var(--text-secondary)', textDecoration:'none', cursor:'pointer', letterSpacing:'0.5px' }}
                   >
                     <Icon name="download" size={13} />PDF
-                  </a>
+                  </SignedLink>
                 )}
                 <button onClick={onClose} style={{ background:'transparent', border:'none', color:'var(--text-muted)', cursor:'pointer', padding:'4px', display:'flex', borderRadius:'var(--radius-sm)' }}>
                   <Icon name="x" size={18} />

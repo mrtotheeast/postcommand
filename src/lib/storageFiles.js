@@ -1,6 +1,9 @@
 import { createElement, useEffect, useState } from 'react'
 import { supabase } from './supabase'
 import { useToast } from '../components/ui/Toast'
+import { toStoragePath } from './storagePath'
+
+export { toStoragePath }
 
 // Sensitive files are stored by PATH, never by public URL. A signed URL (default
 // 300 seconds) is created only when the file is about to be shown or opened.
@@ -16,6 +19,9 @@ export const BUCKETS = {
   EMPLOYEE_SIGNATURES: 'employee-signatures',
   TIMESHEET_PHOTOS:    'timesheet-photos',
   CLIENT_CONTRACTS:    'client-contracts',
+  // Written only by the generate-dar-pdf edge function (dar_<id>_<time>.pdf at the
+  // bucket root); read access follows the dar row (see the dar-pdfs migration).
+  DAR_PDFS:            'dar-pdfs',
 }
 
 export const SIGNED_URL_SECONDS = 300
@@ -56,19 +62,6 @@ export function buildPath(bucket, parts = {}) {
     default:
       throw new Error(`Unknown storage bucket: ${bucket}`)
   }
-}
-
-// A stored value is a path. Legacy rows may hold a public URL: take the part after
-// /object/public/{bucket}/. Returns null if the value cannot be used.
-export function toStoragePath(bucket, value) {
-  if (!value || typeof value !== 'string') return null
-  const v = value.trim()
-  if (!/^https?:\/\//i.test(v)) return v.replace(/^\/+/, '') || null
-  const marker = `/object/public/${bucket}/`
-  const i = v.indexOf(marker)
-  if (i === -1) return null
-  const rest = v.slice(i + marker.length).split(/[?#]/)[0]
-  try { return decodeURIComponent(rest) || null } catch { return null }
 }
 
 // Plain-language message for a storage error.

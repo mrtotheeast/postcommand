@@ -1,5 +1,6 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { requireCaller, requireCompany, requirePermission, rateLimit, esc, isEmail, HttpError, errorResponse } from '../_shared/auth.ts'
+import { signedFileUrl } from '../_shared/storagePath.ts'
 
 // Sends a Daily Activity Report by email and to in-app recipients.
 // Caller must be signed in with dar.approve, and the DAR must belong to the
@@ -7,6 +8,8 @@ import { requireCaller, requireCompany, requirePermission, rateLimit, esc, isEma
 // external_emails: at most 10, each a valid address. in_app_recipients:
 // user_profile ids in the caller's company. 30 sends per hour per user.
 const MAX_EXTERNAL = 10
+// The emailed PDF link is a signed URL (the dar-pdfs bucket can be private).
+const EMAIL_LINK_SECONDS = 72 * 60 * 60
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -52,7 +55,11 @@ serve(async (req) => {
     const siteName     = esc(rawSite)
     const shiftDate    = esc(rawDate)
     const shiftLabel   = esc(dar.shift_label || 'General Shift')
-    const pdfUrl       = typeof dar.pdf_url === 'string' && /^https:\/\//.test(dar.pdf_url) ? esc(dar.pdf_url) : null
+    // dar.pdf_url holds a path (or, on older rows, a public URL). Sign it for 72 hours.
+    let signedPdf: string | null = null
+    try { signedPdf = await signedFileUrl(supabase.storage, 'dar-pdfs', dar.pdf_url, EMAIL_LINK_SECONDS) }
+    catch { throw new HttpError(502, 'Could not create the PDF link. Please try again.') }
+    const pdfUrl       = signedPdf && /^https:\/\//.test(signedPdf) ? esc(signedPdf) : null
     const accentColor  = '#c9a227'
 
     // Build email HTML
