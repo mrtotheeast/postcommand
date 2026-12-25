@@ -60,3 +60,11 @@ export function invoiceEditBlock(inv) {
   }
   return null
 }
+
+// A sent invoice that is not paid can be voided. Voiding keeps the record; the
+// database stamps voided_at and voided_by (trigger invoice_void_guard). Unsent
+// drafts are deleted instead.
+export function invoiceCanVoid(inv) {
+  if (!inv || ['paid', 'void', 'cancelled'].includes(inv.status)) return false
+  return !!inv.sent_at || inv.status === 'sent' || inv.status === 'overdue'
+}

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { lineIsValid, invoiceLineErrors, invoiceSendBlock, invoiceRowSendBlock, invoiceEditBlock } from './invoiceRules'
+import { lineIsValid, invoiceLineErrors, invoiceSendBlock, invoiceRowSendBlock, invoiceEditBlock, invoiceCanVoid } from './invoiceRules'
 import { invoiceSendBlock as serverSendBlock, invoiceSendRefusal } from '../../supabase/functions/_shared/invoiceRules.ts'
 import { collectErrors } from './formErrors'
 
@@ -130,5 +130,43 @@ describe('sent-invoice lock wiring', () => {
   })
   it('the invoice form refuses to save a locked invoice', () => {
     expect(src).toMatch(/const locked = invoiceEditBlock\(invoice\)\s*\n\s*if \(locked\)/)
+  })
+})
+
+describe('invoiceCanVoid', () => {
+  it('allows sent and overdue invoices, and anything with sent_at', () => {
+    expect(invoiceCanVoid({ status: 'sent' })).toBe(true)
+    expect(invoiceCanVoid({ status: 'overdue' })).toBe(true)
+    expect(invoiceCanVoid({ status: 'send_failed', sent_at: '2026-12-01T00:00:00Z' })).toBe(true)
+  })
+  it('refuses drafts, paid, void and cancelled invoices', () => {
+    expect(invoiceCanVoid(null)).toBe(false)
+    expect(invoiceCanVoid({ status: 'draft' })).toBe(false)
+    expect(invoiceCanVoid({ status: 'send_failed' })).toBe(false)
+    for (const status of ['paid', 'void', 'cancelled']) expect(invoiceCanVoid({ status, sent_at: '2026-12-01T00:00:00Z' })).toBe(false)
+  })
+})
+
+describe('close-period, invoice lock and void migration', () => {
+  const sql = readFileSync(new URL('../../supabase/migrations/20261226000000_close_period_permission_invoice_lock_and_void.sql', import.meta.url), 'utf8')
+  it('checks payroll.edit only when a closed timesheet is involved', () => {
+    expect(sql).toMatch(/if coalesce\(touches_closed,false\) and not public\.has_permission\('payroll\.edit'\)/)
+    expect(sql).toContain('before insert or update or delete on public.timesheet')
+  })
+  it('locks the four extra fields on sent invoices', () => {
+    for (const f of ['due_date', 'client_email', 'client_address', 'notes']) {
+      expect(sql).toContain(`new.${f}`)
+      expect(sql).toContain(`old.${f}`)
+    }
+  })
+  it('backfills sent_at only for sent, paid and overdue invoices', () => {
+    expect(sql).toMatch(/where sent_at is null\s+and status in \('sent','paid','overdue'\)/)
+  })
+  it('stamps who and when on void', () => {
+    expect(sql).toContain('new.voided_at := now();')
+    expect(sql).toContain('new.voided_by := auth.uid();')
+  })
+  it('has no comment lines, so it can be run as-is', () => {
+    expect(sql).not.toMatch(/^\s*--/m)
   })
 })

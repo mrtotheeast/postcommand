@@ -13,7 +13,7 @@ import { FormField } from '../../components/ui/FormField'
 import { useFieldErrors } from '../../hooks/useFieldErrors'
 import { requireText, requireEmail, notBefore } from '../../lib/formErrors'
 import { readableError } from '../../lib/dbErrors'
-import { invoiceLineErrors, lineIsValid, invoiceRowSendBlock, invoiceEditBlock } from '../../lib/invoiceRules'
+import { invoiceLineErrors, lineIsValid, invoiceRowSendBlock, invoiceEditBlock, invoiceCanVoid } from '../../lib/invoiceRules'
 
 const STATUS = {
   draft:       { label:'Draft',       bg:'var(--border)',              color:'var(--text-muted)' },
@@ -60,7 +60,9 @@ const s = {
 }
 
 function fmtMoney(n) { return new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n||0) }
-function fmtDate(d) { if (!d) return '—'; return new Date(d+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) }
+// Date columns are 'YYYY-MM-DD' (read at noon to avoid a day shift); timestamps
+// such as sent_at and voided_at are parsed as they are.
+function fmtDate(d) { if (!d) return '—'; return new Date(String(d).includes('T') ? d : d+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) }
 
 function nextInvoiceNumber(invoices) {
   const d = new Date()
@@ -881,6 +883,19 @@ function InvoiceDetailModal({ invoice, company, onClose, onEdit, onDelete, onSta
   const [nudging, setNudging] = useState(false)
   const [nudgeMsg, setNudgeMsg] = useState(null)
   const [showPdfPreview, setShowPdfPreview] = useState(false)
+  const [voidedByName, setVoidedByName] = useState(null)
+
+  useEffect(() => {
+    if (!invoice.voided_by) return
+    supabase.from('employee').select('first_name,last_name').eq('user_id', invoice.voided_by).eq('company_id', invoice.company_id).maybeSingle()
+      .then(({ data }) => { if (data) setVoidedByName(`${data.first_name} ${data.last_name}`) }, () => {})
+  }, [invoice.voided_by, invoice.company_id])
+
+  function confirmVoid() {
+    if (window.confirm(`Void invoice ${invoice.invoice_number || ''}? The invoice is kept for your records but can no longer be sent, paid or changed. This cannot be undone.`)) {
+      onStatusChange(invoice.id, 'void')
+    }
+  }
 
   async function sendNudge() {
     if (!invoice.client_email) return
@@ -982,6 +997,7 @@ function InvoiceDetailModal({ invoice, company, onClose, onEdit, onDelete, onSta
             { label:'Total',      value: <span style={{ fontFamily:'var(--font-display)', fontSize:'18px', color:'var(--accent)' }}>{fmtMoney(invoice.total)}</span> },
             ...(invoice.sent_at ? [{ label:'Sent', value:fmtDate(invoice.sent_at) }] : []),
             ...(invoice.viewed_at ? [{ label:'Viewed', value:fmtDate(invoice.viewed_at) }] : []),
+            ...(invoice.voided_at ? [{ label:'Voided', value:`${fmtDate(invoice.voided_at)}${voidedByName ? ` by ${voidedByName}` : ''}` }] : []),
             ...(invoice.client_email ? [{ label:'Client Email', value:invoice.client_email }] : []),
             ...(invoice.client_phone ? [{ label:'Client Phone', value:invoice.client_phone }] : []),
           ].map(item => (
@@ -1044,7 +1060,8 @@ function InvoiceDetailModal({ invoice, company, onClose, onEdit, onDelete, onSta
             <button style={{...s.ghostBtn, opacity:nudging?0.6:1}} onClick={sendNudge} disabled={nudging}><Icon name="bell" size={13} />{nudging?'SENDING...':'SEND NUDGE'}</button>
           )}
           <BlockedTip reason={invoiceEditBlock(invoice)}><button style={{ ...s.ghostBtn, ...(invoiceEditBlock(invoice) ? DISABLED : {}) }} disabled={!!invoiceEditBlock(invoice)} onClick={onEdit}><Icon name="edit-2" size={13} />EDIT</button></BlockedTip>
-          <BlockedTip reason={invoiceEditBlock(invoice) && 'Sent invoices cannot be deleted.'}><button style={{ ...s.dangerBtn, ...(invoiceEditBlock(invoice) ? DISABLED : {}) }} disabled={!!invoiceEditBlock(invoice)} onClick={() => { if (window.confirm('Delete this invoice?')) onDelete(invoice.id) }}><Icon name="trash-2" size={13} />DELETE</button></BlockedTip>
+          {invoiceCanVoid(invoice) && <button style={s.dangerBtn} onClick={confirmVoid}><Icon name="minus-circle" size={13} />VOID</button>}
+          <BlockedTip reason={invoiceEditBlock(invoice) && 'Sent invoices cannot be deleted. Void them instead.'}><button style={{ ...s.dangerBtn, ...(invoiceEditBlock(invoice) ? DISABLED : {}) }} disabled={!!invoiceEditBlock(invoice)} onClick={() => { if (window.confirm('Delete this invoice?')) onDelete(invoice.id) }}><Icon name="trash-2" size={13} />DELETE</button></BlockedTip>
         </div>}
       </div>
     </div>
