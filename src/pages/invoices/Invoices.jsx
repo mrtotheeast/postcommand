@@ -13,7 +13,7 @@ import { FormField } from '../../components/ui/FormField'
 import { useFieldErrors } from '../../hooks/useFieldErrors'
 import { requireText, requireEmail, notBefore } from '../../lib/formErrors'
 import { readableError } from '../../lib/dbErrors'
-import { invoiceLineErrors, lineIsValid, invoiceRowSendBlock } from '../../lib/invoiceRules'
+import { invoiceLineErrors, lineIsValid, invoiceRowSendBlock, invoiceEditBlock } from '../../lib/invoiceRules'
 
 const STATUS = {
   draft:       { label:'Draft',       bg:'var(--border)',              color:'var(--text-muted)' },
@@ -131,8 +131,10 @@ export default function Invoices() {
       const reason = invoiceRowSendBlock(invoices.find(i => i.id === id))
       if (reason) { toast(reason, 'error'); return }
     }
+    // Marking sent records when, so the sent-invoice lock applies to it too.
+    const patch = status === 'sent' ? { status, sent_at: new Date().toISOString() } : { status }
     try {
-      const { error } = await supabase.from('invoice').update({ status }).eq('id', id).eq('company_id', profile.company_id)
+      const { error } = await supabase.from('invoice').update(patch).eq('id', id).eq('company_id', profile.company_id)
       if (error) throw error
       load()
     } catch(e) {
@@ -484,6 +486,8 @@ function InvoiceFormModal({ invoices, mode, invoice, companyId, onClose, onSaved
 
   async function save() {
     setError(null)
+    const locked = invoiceEditBlock(invoice)
+    if (locked) { setError(locked); return }
     if (!fe.check(validate())) return
     setSaving(true)
     let ok = false
@@ -1039,8 +1043,8 @@ function InvoiceDetailModal({ invoice, company, onClose, onEdit, onDelete, onSta
           {(invoice.status === 'sent' || invoice.status === 'overdue') && invoice.client_email && (
             <button style={{...s.ghostBtn, opacity:nudging?0.6:1}} onClick={sendNudge} disabled={nudging}><Icon name="bell" size={13} />{nudging?'SENDING...':'SEND NUDGE'}</button>
           )}
-          {invoice.status !== 'void'   && <button style={s.ghostBtn}  onClick={onEdit}><Icon name="edit-2" size={13} />EDIT</button>}
-          <button style={s.dangerBtn} onClick={() => { if (window.confirm('Delete this invoice?')) onDelete(invoice.id) }}><Icon name="trash-2" size={13} />DELETE</button>
+          <BlockedTip reason={invoiceEditBlock(invoice)}><button style={{ ...s.ghostBtn, ...(invoiceEditBlock(invoice) ? DISABLED : {}) }} disabled={!!invoiceEditBlock(invoice)} onClick={onEdit}><Icon name="edit-2" size={13} />EDIT</button></BlockedTip>
+          <BlockedTip reason={invoiceEditBlock(invoice) && 'Sent invoices cannot be deleted.'}><button style={{ ...s.dangerBtn, ...(invoiceEditBlock(invoice) ? DISABLED : {}) }} disabled={!!invoiceEditBlock(invoice)} onClick={() => { if (window.confirm('Delete this invoice?')) onDelete(invoice.id) }}><Icon name="trash-2" size={13} />DELETE</button></BlockedTip>
         </div>}
       </div>
     </div>

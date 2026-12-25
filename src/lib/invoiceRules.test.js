@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { lineIsValid, invoiceLineErrors, invoiceSendBlock, invoiceRowSendBlock } from './invoiceRules'
+import { lineIsValid, invoiceLineErrors, invoiceSendBlock, invoiceRowSendBlock, invoiceEditBlock } from './invoiceRules'
 import { invoiceSendBlock as serverSendBlock, invoiceSendRefusal } from '../../supabase/functions/_shared/invoiceRules.ts'
 import { collectErrors } from './formErrors'
 
@@ -104,5 +104,31 @@ describe('server-side refusal', () => {
   })
   it('generate-invoice-pdf refuses an invoice with no items', () => {
     expect(fn('generate-invoice-pdf')).toMatch(/invoice\.invoice_item\.length === 0\) \{\n\s*throw new HttpError\(422/)
+  })
+})
+
+describe('invoiceEditBlock', () => {
+  it('allows new invoices and unsent drafts', () => {
+    expect(invoiceEditBlock(null)).toBeNull()
+    expect(invoiceEditBlock({ status: 'draft', sent_at: null })).toBeNull()
+    expect(invoiceEditBlock({ status: 'send_failed', sent_at: null })).toBeNull()
+  })
+  it('locks anything with sent_at, whatever the status', () => {
+    expect(invoiceEditBlock({ status: 'draft', sent_at: '2026-12-01T00:00:00Z' })).toMatch(/sent/)
+  })
+  it('locks sent, paid, overdue, void and cancelled invoices even without sent_at', () => {
+    for (const status of ['sent', 'paid', 'overdue', 'void', 'cancelled']) {
+      expect(invoiceEditBlock({ status, sent_at: null })).toMatch(/sent/)
+    }
+  })
+})
+
+describe('sent-invoice lock wiring', () => {
+  const src = readFileSync(new URL('../pages/invoices/Invoices.jsx', import.meta.url), 'utf8')
+  it('Mark Sent also records sent_at', () => {
+    expect(src).toContain("status === 'sent' ? { status, sent_at: new Date().toISOString() } : { status }")
+  })
+  it('the invoice form refuses to save a locked invoice', () => {
+    expect(src).toMatch(/const locked = invoiceEditBlock\(invoice\)\s*\n\s*if \(locked\)/)
   })
 })

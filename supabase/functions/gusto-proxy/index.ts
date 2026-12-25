@@ -2,10 +2,11 @@
 // call gets 410 after the caller is verified. Set GUSTO_ENABLED=true to run the
 // hardened actions below.
 //
-// Every action: signed-in caller with payroll.view (the only payroll key the app
-// knows; a stronger key for submit/sync should replace it), company from the
-// caller only (body company_id ignored), and ids in the body checked against the
-// caller's company. Pay rates from the request are never trusted.
+// Every action: signed-in caller with payroll.view. Actions that change payroll
+// or the Gusto connection (exchange-code, submit-payroll, sync-employees) also
+// need payroll.edit. Company comes from the caller only (body company_id
+// ignored), and ids in the body are checked against the caller's company. Pay
+// rates from the request are never trusted.
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { requireCaller, requireCompany, requirePermission, rateLimit, HttpError, errorResponse, corsHeaders, type Caller } from '../_shared/auth.ts'
 
@@ -78,6 +79,7 @@ serve(async (req) => {
   const cors = { ...corsHeaders, 'Content-Type': 'application/json' }
 
   try {
+    if (action !== 'pay-stub-url') await requirePermission(caller, 'payroll.edit')
     switch (action) {
 
       case 'exchange-code': {

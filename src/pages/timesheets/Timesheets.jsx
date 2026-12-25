@@ -3,6 +3,7 @@ import { useAuth } from '../../context/AuthContext'
 import { supabase } from '../../lib/supabase'
 import { withLoadTimeout } from '../../lib/withLoadTimeout'
 import { atLeast } from '../../config/roles'
+import { usePermission } from '../../hooks/usePermission'
 import { BUCKETS, SignedImage } from '../../lib/storageFiles'
 import { scopeToOwnEmployee } from '../../lib/scoping'
 import Icon from '../../components/ui/Icon'
@@ -65,7 +66,11 @@ export default function Timesheets() {
   const payPeriod = getCurrentPayPeriod()
 
   const canReview = atLeast(profile?.role, 'sergeant')
-  const canExport = atLeast(profile?.role, 'lieutenant')
+  // Payroll exports and closing a pay period are payroll changes: payroll.edit.
+  // payroll.view alone only lets someone see the Tax Forms summary.
+  const canViewPayroll = usePermission('payroll.view')
+  const canEditPayroll = usePermission('payroll.edit')
+  const canExport = canEditPayroll
   const isOfficer = profile?.role === 'officer'
 
   useEffect(() => { loadAll() }, [profile])
@@ -185,7 +190,7 @@ export default function Timesheets() {
         </div>
         <div style={{display:'flex',gap:'8px',flexWrap:'wrap'}}>
           <div style={{display:'flex',gap:'2px',background:'var(--bg-card)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-sm)',padding:'3px'}}>
-            {[['list','List'],['summary','Summary'],['pto','PTO'],['taxforms','Tax Forms']].map(([v,l])=>(
+            {[['list','List'],['summary','Summary'],['pto','PTO'],...(canViewPayroll?[['taxforms','Tax Forms']]:[])].map(([v,l])=>(
               <button key={v} onClick={()=>setView(v)} style={{padding:'0 12px',height:'32px',border:'none',borderRadius:'4px',background:view===v?'var(--accent-bg)':'transparent',color:view===v?'var(--accent)':'var(--text-muted)',cursor:'pointer',fontSize:'11px',fontFamily:'var(--font-condensed)',fontWeight:600}}>{l}</button>
             ))}
           </div>
@@ -206,10 +211,10 @@ export default function Timesheets() {
         {periodMsg && <div style={{fontSize:'12px',padding:'6px 12px',borderRadius:'var(--radius-sm)',background:periodMsg.ok?'var(--color-success-bg)':'var(--color-danger-bg)',color:periodMsg.ok?'var(--color-success)':'var(--color-danger)',border:`1px solid ${periodMsg.ok?'rgba(58,170,106,0.3)':'rgba(192,57,43,0.3)'}`}}>{periodMsg.text}</div>}
         {canReview && (
           <div style={{display:'flex',gap:'8px',flexWrap:'wrap'}}>
-            <button onClick={closePeriod} disabled={closingPeriod||periodSheets.filter(t=>t.status==='approved').length===0}
+            {canEditPayroll && <button onClick={closePeriod} disabled={closingPeriod||periodSheets.filter(t=>t.status==='approved').length===0}
               style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent-bg)',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-sm)',color:'var(--accent)',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,letterSpacing:'1px',cursor:'pointer',padding:'0 14px',height:'36px',opacity:periodSheets.filter(t=>t.status==='approved').length===0?0.5:1}}>
               <Icon name="check-circle" size={13}/>{closingPeriod?'CLOSING...':'CLOSE PERIOD'}
-            </button>
+            </button>}
             <button onClick={noShowAll} disabled={noShowing||!periodClosed}
               style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--color-warning-bg)',border:'1px solid rgba(232,148,58,0.3)',borderRadius:'var(--radius-sm)',color:'var(--color-warning)',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,letterSpacing:'1px',cursor:'pointer',padding:'0 14px',height:'36px',opacity:!periodClosed?0.5:1}}>
               <Icon name="alert-circle" size={13}/>{noShowing?'MARKING...':'NO SHOW ALL'}
@@ -241,8 +246,8 @@ export default function Timesheets() {
 
       {loading ? (
         <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>{[...Array(5)].map((_,i)=><div key={i} style={{height:'64px',borderRadius:'10px'}} className="skeleton"/>)}</div>
-      ) : view==='taxforms' ? (
-        <TaxFormsPanel companyId={profile.company_id} employees={employees} sheets={sheets} />
+      ) : view==='taxforms' && canViewPayroll ? (
+        <TaxFormsPanel companyId={profile.company_id} employees={employees} sheets={sheets} canDownload={canEditPayroll} />
       ) : view==='pto' ? (
         <PTOPanel companyId={profile.company_id} profile={profile} employees={employees} canReview={canReview} />
       ) : view==='summary' ? (
@@ -696,7 +701,7 @@ function PTOCalendar({ requests, empMap }) {
 }
 // ── Tax Forms Panel ───────────────────────────────────────────────────────────
 
-function TaxFormsPanel({ companyId, employees, sheets }) {
+function TaxFormsPanel({ companyId, employees, sheets, canDownload }) {
   const [positions, setPositions] = useState({}) // empId → { pay_rate, pay_type }
   const [year, setYear] = useState(new Date().getFullYear())
   useEffect(() => {
@@ -776,10 +781,10 @@ h1{font-size:20px;font-weight:900;color:#0d1f35;margin-bottom:4px}
                 <td style={{padding:'12px 14px',fontSize:'12px',color:'var(--text-secondary)'}}>{emp.employment_type==='1099'?'1099 (Contractor)':'W-2 (Employee)'}</td>
                 <td style={{padding:'12px 14px',fontSize:'13px',color:'var(--accent)',fontFamily:'var(--font-condensed)',fontWeight:700}}>{emp.totalHours}h</td>
                 <td style={{padding:'12px 14px'}}>
-                  <div style={{display:'flex',gap:'6px'}}>
+                  {canDownload ? <div style={{display:'flex',gap:'6px'}}>
                     <button style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--color-info-bg)',color:'var(--color-info)',border:'1px solid rgba(91,159,224,0.3)',borderRadius:'var(--radius-sm)',padding:'0 12px',height:'32px',fontFamily:'var(--font-condensed)',fontSize:'11px',fontWeight:700,cursor:'pointer'}} onClick={()=>generatePDF(emp,'W2')}>W-2</button>
                     {emp.employment_type==='1099'&&<button style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--color-warning-bg)',color:'var(--color-warning)',border:'1px solid rgba(232,148,58,0.3)',borderRadius:'var(--radius-sm)',padding:'0 12px',height:'32px',fontFamily:'var(--font-condensed)',fontSize:'11px',fontWeight:700,cursor:'pointer'}} onClick={()=>generatePDF(emp,'1099')}>1099</button>}
-                  </div>
+                  </div> : <span style={{fontSize:'12px',color:'var(--text-muted)'}} title="Downloading tax forms needs the Edit and export payroll permission.">View only</span>}
                 </td>
               </tr>
             ))}

@@ -46,3 +46,17 @@ export function invoiceSendBlock({ total, itemCount }) {
 export function invoiceRowSendBlock(inv) {
   return invoiceSendBlock({ total: inv?.total, itemCount: Array.isArray(inv?.invoice_item) ? inv.invoice_item.length : 0 })
 }
+
+// Why an invoice's content (client, dates, lines, totals) cannot be edited or
+// the invoice deleted, or null when it can. Once an invoice is sent it is a
+// record the client has; the database trigger invoice_lock_sent and the
+// invoice_item policy refuse changes once sent_at is set. Status changes such
+// as Mark Paid stay allowed.
+const EDITABLE_STATUSES = new Set(['draft', 'send_failed'])
+export function invoiceEditBlock(inv) {
+  if (!inv) return null
+  if (inv.sent_at || !EDITABLE_STATUSES.has(inv.status || 'draft')) {
+    return 'This invoice has been sent and can no longer be changed.'
+  }
+  return null
+}
