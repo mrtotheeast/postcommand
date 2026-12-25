@@ -161,6 +161,16 @@ describe('close-period, invoice lock and void migration', () => {
     expect(sql).toContain('new.clock_in := now();')
     expect(sql).toMatch(/alter policy timesheet_update_own_v2 on public\.timesheet\s+using \(.*clock_out is null and status = 'pending'\)/)
   })
+  it('adds the manual-entry columns and uses the site, then company, then New York time zone for the work date', () => {
+    expect(sql).toContain('add column if not exists is_manual_entry boolean not null default false')
+    expect(sql).toContain('add column if not exists entered_by uuid references public.employee(id) on delete set null')
+    expect(sql).toContain('new.date := public.timesheet_work_date(new.site_id, new.company_id, new.clock_in);')
+    expect(sql).toMatch(/from public\.site s where s\.id = p_site[\s\S]*from public\.company c where c\.id = p_company[\s\S]*tz := 'America\/New_York'/)
+    expect(sql).not.toMatch(/at time zone 'utc'/)
+  })
+  it('lets approvers insert manual entries for others only', () => {
+    expect(sql).toMatch(/create policy timesheet_insert_manual_v2[\s\S]*employee_id is distinct from \(select auth_employee_id\(\)\)[\s\S]*can_act_on\('timesheets\.approve', employee_id\)/)
+  })
   it('locks the four extra fields on sent invoices', () => {
     for (const f of ['due_date', 'client_email', 'client_address', 'notes']) {
       expect(sql).toContain(`new.${f}`)

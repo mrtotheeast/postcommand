@@ -1,5 +1,25 @@
 alter table public.timesheet add column if not exists period_closed_at timestamptz;
 alter table public.timesheet add column if not exists period_closed_by uuid;
+alter table public.timesheet add column if not exists is_manual_entry boolean not null default false;
+alter table public.timesheet add column if not exists entered_by uuid references public.employee(id) on delete set null;
+
+create or replace function public.timesheet_work_date(p_site uuid, p_company uuid, p_at timestamptz) returns date
+language plpgsql stable security definer set search_path to 'public' as $$
+declare
+  tz text;
+begin
+  select s.timezone into tz from public.site s where s.id = p_site;
+  if tz is null or not exists (select 1 from pg_timezone_names where name = tz) then
+    select c.timezone into tz from public.company c where c.id = p_company;
+  end if;
+  if tz is null or not exists (select 1 from pg_timezone_names where name = tz) then
+    tz := 'America/New_York';
+  end if;
+  return (p_at at time zone tz)::date;
+end $$;
+
+revoke all on function public.timesheet_work_date(uuid, uuid, timestamptz) from public, anon;
+grant execute on function public.timesheet_work_date(uuid, uuid, timestamptz) to authenticated, service_role;
 
 create or replace function public.timesheet_guard() returns trigger
 language plpgsql set search_path to 'public' as $$
@@ -29,7 +49,7 @@ begin
       raise exception 'Use Close Period to close a pay period.';
     end if;
     if new.employee_id = me then
-      if coalesce(new.is_manual_entry,false) or new.clock_out is not null or coalesce(new.status,'pending') <> 'pending' then
+      if new.is_manual_entry or new.clock_out is not null or coalesce(new.status,'pending') <> 'pending' then
         raise exception 'You cannot add a manual entry for yourself. Ask a supervisor.';
       end if;
       if new.shift_id is not null and not exists (
@@ -39,7 +59,7 @@ begin
         raise exception 'That shift is not assigned to you.';
       end if;
       new.clock_in := now();
-      new.date := (now() at time zone 'utc')::date;
+      new.date := public.timesheet_work_date(new.site_id, new.company_id, new.clock_in);
       new.status := 'pending';
       new.clock_out := null;
       new.clock_out_location := null;
@@ -49,6 +69,10 @@ begin
       new.reviewed_at := null;
       new.rejection_reason := null;
       new.invoiced_at := null;
+      new.entered_by := null;
+    elsif new.is_manual_entry then
+      new.entered_by := me;
+    else
       new.entered_by := null;
     end if;
     return new;
@@ -60,12 +84,16 @@ begin
     if not public.has_permission('payroll.edit') then
       raise exception 'Closing a pay period needs the Edit and export payroll permission.';
     end if;
-    if new.period_closed_at is not null and old.status <> 'approved' then
+    if new.period_closed_at is not null and old.status is distinct from 'approved' then
       raise exception 'Only approved timesheets can be closed.';
     end if;
     if new.period_closed_at is not null then
       new.period_closed_by := auth.uid();
     end if;
+  end if;
+
+  if (new.is_manual_entry, new.entered_by) is distinct from (old.is_manual_entry, old.entered_by) then
+    raise exception 'Whether a timesheet is a manual entry, and who entered it, cannot be changed.';
   end if;
 
   if old.period_closed_at is not null
@@ -86,7 +114,7 @@ begin
     if (new.clock_out, new.clock_out_location, new.clock_out_photo_url, new.total_hours, new.status)
        is distinct from
        (old.clock_out, old.clock_out_location, old.clock_out_photo_url, old.total_hours, old.status) then
-      if old.clock_out is not null or old.status <> 'pending' then
+      if old.clock_out is not null or old.status is distinct from 'pending' then
         raise exception 'You can only clock out of your own timesheet. Ask a supervisor to correct it.';
       end if;
       new.clock_out := now();
@@ -103,8 +131,18 @@ create trigger timesheet_guard before insert or update or delete on public.times
 for each row execute function public.timesheet_guard();
 
 alter policy timesheet_update_own_v2 on public.timesheet
-using (company_id = (select auth_company_id()) and employee_id = (select auth_employee_id()) and clock_out is null and status = 'pending')
-with check (company_id = (select auth_company_id()) and employee_id = (select auth_employee_id()) and status = 'pending');
+using (company_id = (select auth_company_id()) and employee_id = (select auth_employee_id()) and reviewed_by is null and clock_out is null and status = 'pending')
+with check (company_id = (select auth_company_id()) and employee_id = (select auth_employee_id()) and reviewed_by is null and status = 'pending');
+
+drop policy if exists timesheet_insert_manual_v2 on public.timesheet;
+create policy timesheet_insert_manual_v2 on public.timesheet for insert to authenticated
+with check (
+  company_id = (select auth_company_id())
+  and employee_id is distinct from (select auth_employee_id())
+  and can_act_on('timesheets.approve', employee_id)
+  and is_manual_entry
+  and entered_by = (select auth_employee_id())
+);
 
 create or replace function public.close_pay_period(p_start date, p_end date) returns integer
 language plpgsql security definer set search_path to 'public' as $$
