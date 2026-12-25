@@ -220,4 +220,4 @@ end $$;
 
 drop trigger if exists invoice_void_guard on public.invoice;
 create trigger invoice_void_guard before insert or update on public.invoice
-for each row execute function public.invoice_void_guard();
+for each row execute function public.invoice_void_guard();;

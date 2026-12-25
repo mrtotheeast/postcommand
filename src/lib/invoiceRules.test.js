@@ -148,7 +148,7 @@ describe('invoiceCanVoid', () => {
 })
 
 describe('close-period, invoice lock and void migration', () => {
-  const sql = readFileSync(new URL('../../supabase/migrations/20261226000000_close_period_permission_invoice_lock_and_void.sql', import.meta.url), 'utf8')
+  const sql = readFileSync(new URL('../../supabase/migrations/20261225015426_close_period_permission_invoice_lock_and_void.sql', import.meta.url), 'utf8')
   it('closes a period with a column and an RPC that needs payroll.edit, never a status value', () => {
     expect(sql).toContain('add column if not exists period_closed_at timestamptz')
     expect(sql).toMatch(/function public\.close_pay_period[\s\S]*?if not public\.has_permission\('payroll\.edit'\)/)
