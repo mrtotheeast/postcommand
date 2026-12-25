@@ -101,9 +101,10 @@ describe('dar-pdfs wiring', () => {
   })
   it('the read policy matches path-style and old public-URL values through the dar row', () => {
     const sql = read('../../supabase/migrations/20261224000000_dar_pdfs_read_policy.sql')
-    expect(sql).toMatch(/FOR SELECT\s+TO authenticated/)
+    expect(sql).toMatch(/create policy "dar pdf readers"\s+on storage\.objects\s+for select\s+to authenticated/)
+    expect(sql).toContain('drop policy if exists "dar pdf readers can read their reports" on storage.objects;')
     expect(sql).toContain("bucket_id = 'dar-pdfs'")
-    expect(sql).toContain('FROM public.dar d')
+    expect(sql).toContain('from public.dar d')
     expect(sql).toContain('d.pdf_url = storage.objects.name')
     expect(sql).toContain("split_part(d.pdf_url, '/object/public/dar-pdfs/', 2)")
   })
