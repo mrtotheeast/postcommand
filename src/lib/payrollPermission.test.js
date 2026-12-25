@@ -29,3 +29,14 @@ describe('payroll.edit gating', () => {
     expect(gusto).toContain("if (action !== 'pay-stub-url') await requirePermission(caller, 'payroll.edit')")
   })
 })
+
+describe('Close Period', () => {
+  const ts = read('../pages/timesheets/Timesheets.jsx')
+  it('calls close_pay_period instead of writing a status the database does not allow', () => {
+    expect(ts).toContain("supabase.rpc('close_pay_period'")
+    expect(ts).not.toContain("update({ status:'closed' })")
+  })
+  it('No Show All reports insert errors instead of claiming success', () => {
+    expect(ts).toContain('const failed = results.find(r => r.error)')
+  })
+})

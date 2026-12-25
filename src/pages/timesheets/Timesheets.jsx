@@ -10,6 +10,7 @@ import Icon from '../../components/ui/Icon'
 import { exportTimesheetPDF } from '../../lib/pdfExport'
 import { emailTimesheetApproved, emailTimesheetRejected, emailPTOApproved, emailPTODenied } from '../../lib/email'
 import { exportToSheets } from '../../lib/googleSheets'
+import { readableError } from '../../lib/dbErrors'
 import { useToast } from '../../components/ui/Toast'
 import { EmployeeCombobox, SiteCombobox } from '../../components/ui/Combobox'
 
@@ -30,6 +31,10 @@ function fmtDate(d) {
 function fmtHours(h) {
   if (h == null) return '—'
   return `${Number(h).toFixed(2)}h`
+}
+
+function localDateKey(d) {
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
 }
 
 function getCurrentPayPeriod() {
@@ -140,18 +145,21 @@ export default function Timesheets() {
     return d >= payPeriod.start && d <= payPeriod.end
   })
   const periodHours = periodSheets.filter(t=>t.status==='approved').reduce((a,t)=>a+(Number(t.total_hours)||0),0)
-  const periodClosed = periodSheets.length > 0 && periodSheets.every(t => t.status === 'closed' || t.status === 'approved')
+  // Closing a period stamps period_closed_at on its approved timesheets (status
+  // stays 'approved'; the status column has no 'closed' value).
+  const periodClosed = periodSheets.length > 0 && periodSheets.every(t => t.period_closed_at || t.status === 'rejected')
+  const closableCount = periodSheets.filter(t => t.status === 'approved' && !t.period_closed_at).length
 
   async function closePeriod() {
     setClosingPeriod(true); setPeriodMsg(null)
-    const ids = periodSheets.filter(t=>t.status==='approved').map(t=>t.id)
-    if (ids.length === 0) { setClosingPeriod(false); setPeriodMsg({ ok:false, text:'No approved timesheets to close.' }); return }
+    if (closableCount === 0) { setClosingPeriod(false); setPeriodMsg({ ok:false, text:'No approved timesheets to close.' }); return }
     try {
-      await Promise.all(ids.map(id => supabase.from('timesheet').update({ status:'closed' }).eq('id',id).eq('company_id',profile.company_id)))
-      setPeriodMsg({ ok:true, text:`${ids.length} timesheets closed.` }); loadAll()
+      const { data, error } = await supabase.rpc('close_pay_period', { p_start: localDateKey(payPeriod.start), p_end: localDateKey(payPeriod.end) })
+      if (error) throw error
+      setPeriodMsg({ ok:true, text:`${data ?? 0} timesheets closed.` }); loadAll()
       setTimeout(()=>setPeriodMsg(null), 3000)
     } catch(e) {
-      setPeriodMsg({ ok:false, text:'Failed to close period.' })
+      setPeriodMsg({ ok:false, text: readableError(e, { fallback: 'Failed to close period.' }) })
     } finally {
       setClosingPeriod(false)
     }
@@ -164,14 +172,16 @@ export default function Timesheets() {
     if (absent.length === 0) { setNoShowing(false); setPeriodMsg({ ok:false, text:'All employees have timesheets this period.' }); return }
     const periodStart = payPeriod.start.toISOString().split('T')[0]
     try {
-      await Promise.all(absent.map(e => supabase.from('timesheet').insert({
+      const results = await Promise.all(absent.map(e => supabase.from('timesheet').insert({
         company_id: profile.company_id, employee_id: e.id,
         date: periodStart, status: 'no_show', notes: 'Auto-marked no show for pay period close'
       })))
+      const failed = results.find(r => r.error)
+      if (failed) throw failed.error
       setPeriodMsg({ ok:true, text:`${absent.length} employees marked no show.` }); loadAll()
       setTimeout(()=>setPeriodMsg(null), 3000)
     } catch(e) {
-      setPeriodMsg({ ok:false, text:'Failed to mark no shows.' })
+      setPeriodMsg({ ok:false, text: readableError(e, { fallback: 'Failed to mark no shows.' }) })
     } finally {
       setNoShowing(false)
     }
@@ -211,7 +221,7 @@ export default function Timesheets() {
         {periodMsg && <div style={{fontSize:'12px',padding:'6px 12px',borderRadius:'var(--radius-sm)',background:periodMsg.ok?'var(--color-success-bg)':'var(--color-danger-bg)',color:periodMsg.ok?'var(--color-success)':'var(--color-danger)',border:`1px solid ${periodMsg.ok?'rgba(58,170,106,0.3)':'rgba(192,57,43,0.3)'}`}}>{periodMsg.text}</div>}
         {canReview && (
           <div style={{display:'flex',gap:'8px',flexWrap:'wrap'}}>
-            {canEditPayroll && <button onClick={closePeriod} disabled={closingPeriod||periodSheets.filter(t=>t.status==='approved').length===0}
+            {canEditPayroll && <button onClick={closePeriod} disabled={closingPeriod||closableCount===0}
               style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent-bg)',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-sm)',color:'var(--accent)',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,letterSpacing:'1px',cursor:'pointer',padding:'0 14px',height:'36px',opacity:periodSheets.filter(t=>t.status==='approved').length===0?0.5:1}}>
               <Icon name="check-circle" size={13}/>{closingPeriod?'CLOSING...':'CLOSE PERIOD'}
             </button>}

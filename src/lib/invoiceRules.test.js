@@ -149,9 +149,17 @@ describe('invoiceCanVoid', () => {
 
 describe('close-period, invoice lock and void migration', () => {
   const sql = readFileSync(new URL('../../supabase/migrations/20261226000000_close_period_permission_invoice_lock_and_void.sql', import.meta.url), 'utf8')
-  it('checks payroll.edit only when a closed timesheet is involved', () => {
-    expect(sql).toMatch(/if coalesce\(touches_closed,false\) and not public\.has_permission\('payroll\.edit'\)/)
+  it('closes a period with a column and an RPC that needs payroll.edit, never a status value', () => {
+    expect(sql).toContain('add column if not exists period_closed_at timestamptz')
+    expect(sql).toMatch(/function public\.close_pay_period[\s\S]*?if not public\.has_permission\('payroll\.edit'\)/)
+    expect(sql).not.toMatch(/status\s*(=|:=)\s*'closed'/)
     expect(sql).toContain('before insert or update or delete on public.timesheet')
+  })
+  it('limits people to clocking in and out of their own timesheets', () => {
+    expect(sql).toContain("raise exception 'You can only clock out of your own timesheet. Ask a supervisor to correct it.'")
+    expect(sql).toContain('new.clock_out := now();')
+    expect(sql).toContain('new.clock_in := now();')
+    expect(sql).toMatch(/alter policy timesheet_update_own_v2 on public\.timesheet\s+using \(.*clock_out is null and status = 'pending'\)/)
   })
   it('locks the four extra fields on sent invoices', () => {
     for (const f of ['due_date', 'client_email', 'client_address', 'notes']) {
