@@ -4,6 +4,7 @@ import { useAuth } from '../../context/AuthContext'
 import { useNotifications } from '../../context/NotificationContext'
 import { supabase } from '../../lib/supabase'
 import { DASHBOARD_TILES, ROLE_LABELS, atLeast } from '../../config/roles'
+import { usePermissions } from '../../hooks/usePermission'
 import { INCIDENT_STATUSES } from '../../lib/constants'
 import Icon from '../../components/ui/Icon'
 import Badge from '../../components/ui/Badge'
@@ -178,7 +179,8 @@ function OnboardingChecklist({ companyId }) {
 
 function MainDashboard({ profile, effectiveRole, badges, navigate }) {
   const isMobile = window.innerWidth < 640
-  const tiles = DASHBOARD_TILES.filter(t => t.roles.includes(effectiveRole))
+  const { can } = usePermissions(['invoices.view'])
+  const tiles = DASHBOARD_TILES.filter(t => t.roles.includes(effectiveRole) && (!t.permission || can[t.permission]))
   const now = new Date()
   const hour = now.getHours()
   const greeting = hour < 12 ? 'Good Morning' : hour < 17 ? 'Good Afternoon' : 'Good Evening'
@@ -211,7 +213,7 @@ function MainDashboard({ profile, effectiveRole, badges, navigate }) {
       <StatCards role={effectiveRole} badges={badges} />
 
       {atLeast(effectiveRole, 'sergeant') && <DarDueWidget profile={profile} navigate={navigate} />}
-      {atLeast(effectiveRole, 'sergeant') && <InvoiceStatsWidget companyId={profile?.company_id} navigate={navigate} />}
+      {can['invoices.view'] && <InvoiceStatsWidget companyId={profile?.company_id} navigate={navigate} />}
 
       <div style={{fontSize:'10px',color:'var(--text-muted)',letterSpacing:'1.5px',textTransform:'uppercase',fontFamily:'var(--font-condensed)',marginBottom:'10px'}}>Quick Access</div>
       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(200px,1fr))',gap:'12px'}}>

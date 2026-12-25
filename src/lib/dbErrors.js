@@ -32,3 +32,22 @@ function columnHint(msg) {
   const m = /column "([^"]+)"/.exec(msg)
   return m ? ` (${m[1].replace(/_/g, ' ')})` : ''
 }
+
+// Like dbErrorMessage, but never shows raw technical text. Readable trigger
+// messages (P0001) and the translations above pass through; anything that
+// still looks like a database or network message becomes the fallback.
+const TECHNICAL = /violates|constraint|relation "|column "|syntax|schema cache|PGRST|JWT|jwt|function .*\(|duplicate key|null value|operator does not exist|invalid input|permission denied for|Failed to fetch|NetworkError|TypeError|undefined|\bSQL\b|uuid/i
+
+export function readableError(error, { fallback = 'Something went wrong. Please try again.', duplicate } = {}) {
+  if (!error) return fallback
+  const msg = String(error.message || error || '')
+  if (/Failed to fetch|NetworkError|network request failed|Load failed/i.test(msg)) return 'Could not reach the server. Check your connection and try again.'
+  if (error.code === '23505' || /duplicate key|already exists/i.test(msg)) {
+    if (duplicate) return duplicate
+    if (/email/i.test(msg)) return 'That email address is already in use.'
+    if (/employee_id_number/i.test(msg)) return 'That employee ID number is already in use.'
+    return 'That record already exists.'
+  }
+  const translated = dbErrorMessage(error, { fallback })
+  return TECHNICAL.test(translated) ? fallback : translated
+}

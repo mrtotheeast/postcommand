@@ -62,6 +62,12 @@ export function meetsLevel(role, minLevel) {
   return getRoleLevel(role) >= minLevel
 }
 
+// True when `myRole` strictly outranks `theirRole`. The database only allows shift
+// writes for an assignee the writer outranks; the UI uses this to filter pickers.
+export function outranks(myRole, theirRole) {
+  return (ROLE_LEVELS[myRole] ?? 0) > (ROLE_LEVELS[theirRole] ?? 0)
+}
+
 // Backward-compatible alias — all existing atLeast(role, 'role') calls keep working
 export function atLeast(role, minRole) {
   const min = typeof minRole === 'string' ? (ROLE_LEVELS[minRole] ?? 1) : minRole
@@ -176,9 +182,14 @@ export const CONTRACT_ADMIN_ROLES = ['super_admin','chief']   // may permanently
 
 // ── Navigation ─────────────────────────────────────────────────────────────────
 
+// Limited accounts (employee_access_state = 'limited', e.g. suspended or archived)
+// may only open these pages; the database returns nothing else to them.
+export const LIMITED_ACCESS_PATHS = ['/my-record', '/training']
+
 export const NAV_ITEMS = [
   { section:'Operations', items:[
     { id:'dashboard', label:'Dashboard', path:'/dashboard', icon:'grid', roles:['super_admin','chief','lieutenant','sergeant','corporal','officer','hr','accounting','office_staff','client'] },
+    { id:'my-record', label:'My Record', path:'/my-record', icon:'user', roles:['super_admin','chief','lieutenant','sergeant','corporal','officer','hr','accounting','office_staff'] },
     { id:'training', label:'Training', path:'/training', icon:'book-open', badge:true, roles:['super_admin','chief','lieutenant','sergeant','corporal','officer','hr','office_staff'] },
     { id:'personnel', label:'Personnel', path:'/personnel', icon:'user', roles:['super_admin','chief','lieutenant','sergeant','hr','office_staff'] },
     { id:'scheduling', label:'Schedule', path:'/scheduling', icon:'calendar', roles:['super_admin','chief','lieutenant','sergeant','corporal','officer','office_staff'] },
@@ -199,22 +210,26 @@ export const NAV_ITEMS = [
   { section:'Admin', items:[
     { id:'sites', label:'Site Management', path:'/sites', icon:'map', roles:['super_admin','chief','lieutenant','office_staff'] },
     { id:'hr', label:'HR & Documents', path:'/hr', icon:'folder', roles:['super_admin','chief','lieutenant','hr','office_staff'] },
-    { id:'invoices', label:'Invoices', path:'/invoices', icon:'file-text', roles:['super_admin','chief','accounting'] },
-    { id:'contracts', label:'Contracts', path:'/contracts', icon:'file-check', roles:['super_admin','chief','accounting'] },
-    { id:'payroll', label:'Payroll',  path:'/payroll',  icon:'dollar-sign', roles:['super_admin','chief','lieutenant','accounting'] },
+    { id:'invoices', label:'Invoices', path:'/invoices', permission:'invoices.view', icon:'file-text', roles:['super_admin','chief','accounting'] },
+    { id:'contracts', label:'Contracts', path:'/contracts', permission:'contracts.view', icon:'file-check', roles:['super_admin','chief','accounting'] },
+    { id:'payroll', label:'Payroll',  path:'/payroll', permission:'payroll.view',  icon:'dollar-sign', roles:['super_admin','chief','lieutenant','accounting'] },
     { id:'uniforms', label:'Uniforms', path:'/uniforms', icon:'tag', roles:['super_admin','chief','lieutenant','sergeant','corporal','officer','office_staff'] },
-    { id:'reports',  label:'Reports',  path:'/reports',  icon:'bar-chart-2', roles:['super_admin','chief','lieutenant','hr','accounting'] },
+    { id:'reports',  label:'Reports',  path:'/reports', permission:'reports.view',  icon:'bar-chart-2', roles:['super_admin','chief','lieutenant','hr','accounting'] },
     { id:'messaging', label:'Messaging', path:'/messaging', icon:'message-circle', badge:true, roles:['super_admin','chief','lieutenant','sergeant','corporal','officer','hr','accounting','office_staff'] },
     { id:'archived', label:'Archived',  path:'/archived', icon:'archive',     roles:['super_admin','chief'] },
     { id:'billing',  label:'Billing',  path:'/billing',  icon:'credit-card', roles:['super_admin'], hideOnNative:true },
     { id:'admin',    label:'Platform',  path:'/admin',    icon:'globe',       roles:['super_admin'] },
     { id:'audit',    label:'Audit Log', path:'/audit',    icon:'list',        roles:['super_admin','chief'] },
     { id:'reviews',  label:'Reviews',  path:'/reviews',  icon:'star',    roles:['super_admin','chief','lieutenant'] },
-    { id:'clients',  label:'Clients',  path:'/clients',  icon:'users',   roles:['super_admin','chief'] },
+    { id:'clients',  label:'Clients',  path:'/clients', permission:'clients.view',  icon:'users',   roles:['super_admin','chief'] },
     { id:'settings', label:'Settings', path:'/settings', icon:'settings', roles:['super_admin','chief'] },
     { id:'help',     label:'Help',     path:'/help',     icon:'help-circle', roles:['super_admin','chief','lieutenant','sergeant','corporal','officer','hr','accounting','office_staff'] },
   ]},
 ]
+
+// Optional `permission` on a nav item or tile: also hidden unless has_permission(key)
+// returns true for the signed-in user (see usePermission). `roles` still applies first.
+export const NAV_PERMISSION_KEYS = ['invoices.view','contracts.view','payroll.view','reports.view','clients.view']
 
 export const DASHBOARD_TILES = [
   { id:'personnel', label:'Personnel Directory', desc:'Staff, roles, and site assignments', path:'/personnel', icon:'users', color:'blue', roles:['super_admin','chief','lieutenant','sergeant','hr','office_staff'] },
@@ -226,7 +241,7 @@ export const DASHBOARD_TILES = [
   { id:'clockin', label:'Clock In / Out', desc:'Start or end your shift', path:'/clockin', icon:'log-in', color:'green', roles:['sergeant','corporal','officer','office_staff'] },
   { id:'patrol', label:'Patrol Logs', desc:'Checkpoints and patrol activity', path:'/patrol', icon:'activity', color:'blue', roles:['super_admin','chief','lieutenant','sergeant','corporal','officer'] },
   { id:'hr', label:'HR & Documents', desc:'Employee lifecycle and documents', path:'/hr', icon:'star', color:'gold', roles:['super_admin','chief','lieutenant','hr','office_staff'] },
-  { id:'invoices', label:'Invoices', desc:'Generate, send, and manage billing', path:'/invoices', icon:'credit-card', color:'teal', badgeKey:'pending_invoices', roles:['super_admin','chief','accounting'] },
+  { id:'invoices', label:'Invoices', desc:'Generate, send, and manage billing', path:'/invoices', permission:'invoices.view', icon:'credit-card', color:'teal', badgeKey:'pending_invoices', roles:['super_admin','chief','accounting'] },
   { id:'uniforms', label:'Uniform Requests', desc:'Request and track uniform orders', path:'/uniforms', icon:'shield', color:'blue', badgeKey:'pending_uniforms', roles:['super_admin','chief','lieutenant','sergeant','corporal','officer','office_staff'] },
-  { id:'settings', label:'Role Management', desc:'Permissions, elevations, overrides', path:'/settings', icon:'settings', color:'purple', roles:['super_admin','chief'] },
+  { id:'settings', label:'Role Management', desc:'Permissions, elevations, overrides', path:'/settings?tab=team', icon:'settings', color:'purple', roles:['super_admin','chief'] },
 ]

@@ -6,18 +6,14 @@ import { ROLE_LABELS, atLeast } from '../../config/roles'
 import Icon from '../../components/ui/Icon'
 import SignaturePad from '../../components/ui/SignaturePad'
 import { useToast } from '../../components/ui/Toast'
+import { usePermission, usePermissions } from '../../hooks/usePermission'
+import { DOCUMENT_TYPES, MEDICAL_TYPE_HINT } from '../../config/documentTypes'
+import { BUCKETS, buildPath, uploadFile, SignedLink, useSignedUrl } from '../../lib/storageFiles'
+import { dbErrorMessage } from '../../lib/dbErrors'
+import { EmployeeCombobox } from '../../components/ui/Combobox'
+import UploadFormatNote from '../../components/ui/UploadFormatNote'
 
-const DOC_TYPES = [
-  { value: 'guard_license',    label: 'Guard License / SORA' },
-  { value: 'background_check', label: 'Background Check' },
-  { value: 'cpr_cert',         label: 'CPR Certification' },
-  { value: 'first_aid',        label: 'First Aid Certification' },
-  { value: 'firearms_cert',    label: 'Firearms Certification' },
-  { value: 'id_badge',         label: 'ID / Badge' },
-  { value: 'i9',               label: 'I-9 Employment Eligibility' },
-  { value: 'w4',               label: 'W-4 Tax Form' },
-  { value: 'other',            label: 'Other' },
-]
+const DOC_TYPES = DOCUMENT_TYPES
 const REQUIRED_DOCS = ['guard_license', 'background_check', 'i9', 'w4']
 
 const s = {
@@ -76,7 +72,11 @@ function complianceScore(docs) {
 export default function HR() {
   const { profile } = useAuth()
   const isMobile = window.innerWidth < 640
-  const [tab, setTab]             = useState('documents')
+  const [tabState, setTab]        = useState('documents')
+  // Employee documents (can include medical) need hr.documents; others land on Write-Ups.
+  const { can: perm, loading: permLoading } = usePermissions(['hr.documents'])
+  const canDocs = perm['hr.documents']
+  const tab = tabState === 'documents' && !canDocs ? (permLoading ? null : 'writeups') : tabState
   const [employees, setEmployees]   = useState([])
   const [docs, setDocs]             = useState([])
   const [writeups, setWriteups]     = useState([])
@@ -179,8 +179,8 @@ export default function HR() {
 
       <div style={{...s.tabs, overflowX:'auto'}}>
         {[
-          { id: 'documents',    label: 'Documents' },
-          { id: 'writeups',     label: `Write-Ups (${writeups.length})` },
+          ...(canDocs ? [{ id: 'documents', label: 'Documents' }] : []),
+          { id: 'writeups',    label: `Write-Ups (${writeups.length})` },
           { id: 'onboarding',   label: `Onboarding (${onboarding.length})` },
           { id: 'violations',   label: 'Geofence Violations' },
           { id: 'recognition',  label: 'Recognition' },
@@ -348,6 +348,7 @@ function OnboardingList({ employees }) {
 }
 
 function EmployeeDocModal({ employee, docs, companyId, onClose, onRefresh }) {
+  const canMedical = usePermission('employees.view_medical')
   const [adding, setAdding]   = useState(false)
   const [saving, setSaving]   = useState(false)
   const [deleting, setDeleting] = useState(null)
@@ -442,8 +443,9 @@ function EmployeeDocModal({ employee, docs, companyId, onClose, onRefresh }) {
               <div>
                 <div style={s.label}>Type</div>
                 <select style={{ ...s.input, cursor: 'pointer' }} value={form.doc_type} onChange={e => setF('doc_type', e.target.value)}>
-                  {DOC_TYPES.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
+                  {DOC_TYPES.filter(d => d.value !== 'medical' || canMedical).map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
                 </select>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px', lineHeight: 1.4 }}>{canMedical ? MEDICAL_TYPE_HINT : 'Medical documents can only be added by people allowed to see medical records.'}</div>
               </div>
               <div>
                 <div style={s.label}>Document Name</div>
@@ -624,10 +626,7 @@ function WriteupModal({ mode, writeup, employees, companyId, onClose, onSaved })
             <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:'12px', marginBottom:'12px' }}>
               <div>
                 <div style={s.label}>Employee *</div>
-                <select style={{ ...s.input, cursor:'pointer' }} value={form.employee_id} onChange={e => setF('employee_id',e.target.value)} onFocus={inputF} onBlur={inputB}>
-                  <option value="">Select employee...</option>
-                  {employees.map(e => <option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-                </select>
+                <EmployeeCombobox employees={employees} value={form.employee_id} onChange={v => setF('employee_id', v)} placeholder="Select employee..." aria-label="Employee"/>
               </div>
               <div>
                 <div style={s.label}>Type *</div>
@@ -682,11 +681,21 @@ const SIG_DOCS = [
   { id:'media_policy',    label:'Social Media Policy',       required:false },
 ]
 
+// Shows a stored signature through a signed URL, or an empty pad to sign.
+// SignaturePad reads existingUrl only when it mounts, so it is mounted once the URL is ready.
+function StoredSignaturePad({ path, onSign, onClear }) {
+  const { url, error, loading } = useSignedUrl(BUCKETS.EMPLOYEE_SIGNATURES, path)
+  if (path && loading) return <div style={{ fontSize:'12px', color:'var(--text-muted)' }}>Loading signature...</div>
+  if (path && (error || !url)) return <div style={{ fontSize:'12px', color:'var(--text-muted)', fontStyle:'italic' }}>Signature on file. {error === 'File unavailable.' ? 'Image unavailable.' : error}</div>
+  return <SignaturePad key={url || 'blank'} existingUrl={url} onSign={onSign} onClear={onClear} />
+}
+
 function ESignatureTab({ employees, companyId }) {
   const [selectedEmp, setSelectedEmp] = useState(null)
   const [signatures, setSignatures]   = useState({})
   const [loading, setLoading]         = useState(false)
   const [saved, setSaved]             = useState(false)
+  const [sigError, setSigError]       = useState(null)
 
   useEffect(() => {
     if (!selectedEmp) return
@@ -699,20 +708,25 @@ function ESignatureTab({ employees, companyId }) {
       })
   }, [selectedEmp])
 
+  // signature_url holds the storage PATH ({company}/{employee}/{uuid}.png). Nothing is
+  // saved if the upload fails (previously the raw image data was stored instead).
   async function handleSign(docId, dataUrl) {
     if (!selectedEmp) return
-    let url = dataUrl
+    setSigError(null)
+    let storedPath
     try {
-      const res = await fetch(dataUrl); const blob = await res.blob()
-      const path = `${companyId}/${selectedEmp.id}/${docId}-${Date.now()}.png`
-      const { data, error } = await supabase.storage.from('employee-signatures').upload(path, blob, { upsert:true, contentType:'image/png' })
-      if (!error && data) {
-        const { data:{ publicUrl } } = supabase.storage.from('employee-signatures').getPublicUrl(data.path)
-        url = publicUrl
-      }
-    } catch {}
-    await supabase.from('employee_signature').upsert({ company_id:companyId, employee_id:selectedEmp.id, document_id:docId, signature_url:url, signed_at:new Date().toISOString() }, { onConflict:'employee_id,document_id' })
-    setSignatures(prev => ({ ...prev, [docId]: url }))
+      const blob = await (await fetch(dataUrl)).blob()
+      const path = buildPath(BUCKETS.EMPLOYEE_SIGNATURES, { companyId, employeeId: selectedEmp.id })
+      const { path: up, error } = await uploadFile(BUCKETS.EMPLOYEE_SIGNATURES, path, blob, { contentType: 'image/png' })
+      if (error) { setSigError(error); return }
+      storedPath = up
+    } catch (e) {
+      setSigError(e?.message || 'The signature could not be uploaded. Please try again.')
+      return
+    }
+    const { error: rowErr } = await supabase.from('employee_signature').upsert({ company_id:companyId, employee_id:selectedEmp.id, document_id:docId, signature_url:storedPath, signed_at:new Date().toISOString() }, { onConflict:'employee_id,document_id' })
+    if (rowErr) { setSigError(dbErrorMessage(rowErr, { fallback:'The signature could not be saved.' })); return }
+    setSignatures(prev => ({ ...prev, [docId]: storedPath }))
     setSaved(true); setTimeout(() => setSaved(false), 2000)
   }
 
@@ -722,10 +736,7 @@ function ESignatureTab({ employees, companyId }) {
     <div>
       <div style={{ ...s.card, marginBottom:'16px' }}>
         <div style={s.cardTitle}>Select Employee</div>
-        <select style={{ ...s.select, width:'100%' }} value={selectedEmp?.id||''} onChange={e=>setSelectedEmp(employees.find(emp=>emp.id===e.target.value)||null)}>
-          <option value="">Choose an employee...</option>
-          {employees.map(emp=><option key={emp.id} value={emp.id}>{emp.first_name} {emp.last_name} — {ROLE_LABELS[emp.role]||emp.role}</option>)}
-        </select>
+        <EmployeeCombobox employees={employees} value={selectedEmp?.id||''} onChange={v=>setSelectedEmp(employees.find(emp=>emp.id===v)||null)} placeholder="Choose an employee..." aria-label="Employee"/>
       </div>
 
       {selectedEmp && (
@@ -737,6 +748,7 @@ function ESignatureTab({ employees, companyId }) {
             </div>
           </div>
           {saved && <div style={{ fontSize:'12px', color:'var(--color-success)', marginBottom:'12px', display:'flex', alignItems:'center', gap:'6px' }}><Icon name="check-circle" size={13}/>Signature saved.</div>}
+          {sigError && <div style={{ fontSize:'12px', color:'var(--color-danger)', marginBottom:'12px' }}>{sigError}</div>}
           {loading ? <div style={{ color:'var(--text-muted)', fontSize:'12px', fontFamily:'var(--font-condensed)', letterSpacing:'1px' }}>LOADING...</div> : (
             <div style={{ display:'flex', flexDirection:'column', gap:'16px' }}>
               {SIG_DOCS.map(doc => {
@@ -748,8 +760,8 @@ function ESignatureTab({ employees, companyId }) {
                       {doc.required && <span style={{ fontSize:'10px', color:'var(--color-danger)', fontFamily:'var(--font-condensed)', letterSpacing:'0.5px' }}>REQUIRED</span>}
                       {existingUrl && <span style={{ fontSize:'10px', color:'var(--color-success)', fontFamily:'var(--font-condensed)', letterSpacing:'0.5px', display:'flex', alignItems:'center', gap:'3px' }}><Icon name="check-circle" size={11}/>SIGNED</span>}
                     </div>
-                    <SignaturePad
-                      existingUrl={existingUrl}
+                    <StoredSignaturePad
+                      path={existingUrl}
                       onSign={(dataUrl) => handleSign(doc.id, dataUrl)}
                       onClear={() => setSignatures(prev => { const n={...prev}; delete n[doc.id]; return n })}
                     />
@@ -815,10 +827,7 @@ function ViolationsTab({ companyId }) {
         ))}
       </div>
       <div style={{ display:'flex', gap:'10px', marginBottom:'14px' }}>
-        <select style={s.select} value={filterEmp} onChange={e=>setFilterEmp(e.target.value)}>
-          <option value="all">All Officers</option>
-          {employees.map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-        </select>
+        <EmployeeCombobox employees={employees} value={filterEmp==='all'?'':filterEmp} onChange={v=>setFilterEmp(v||'all')} placeholder="All officers" aria-label="Filter by officer" style={{minWidth:'200px'}}/>
       </div>
       {visible.length === 0 ? (
         <div style={{ background:'var(--bg-card)', border:'1px solid var(--border-subtle)', borderRadius:'var(--radius-md)', padding:'40px', textAlign:'center' }}>
@@ -895,7 +904,7 @@ function RecognitionTab({ companyId, profile, employees }) {
       ) : (
         <div style={{background:'var(--bg-surface)',border:'1px solid var(--border)',borderRadius:'var(--radius-md)',padding:'16px',marginBottom:'16px'}}>
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px',marginBottom:'10px'}}>
-            <div><div style={lbl2}>Employee *</div><select style={{...inp2,cursor:'pointer'}} value={form.employee_id} onChange={e=>setForm(p=>({...p,employee_id:e.target.value}))}><option value="">Select...</option>{employees.map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}</select></div>
+            <div><div style={lbl2}>Employee *</div><EmployeeCombobox employees={employees} value={form.employee_id} onChange={v=>setForm(p=>({...p,employee_id:v}))} placeholder="Select..." aria-label="Employee"/></div>
             <div><div style={lbl2}>Type</div><select style={{...inp2,cursor:'pointer'}} value={form.recognition_type} onChange={e=>setForm(p=>({...p,recognition_type:e.target.value}))}>{REC_TYPES.map(t=><option key={t}>{t}</option>)}</select></div>
           </div>
           <div style={{marginBottom:'10px'}}><div style={lbl2}>Badge</div><div style={{display:'flex',gap:'6px'}}>{REC_EMOJIS.map(e=><button key={e} onClick={()=>setForm(p=>({...p,badge_emoji:e}))} style={{width:'34px',height:'34px',fontSize:'16px',border:`2px solid ${form.badge_emoji===e?'var(--accent)':'var(--border)'}`,borderRadius:'var(--radius-sm)',cursor:'pointer',background:form.badge_emoji===e?'var(--accent-bg)':'transparent'}}>{e}</button>)}</div></div>
@@ -1001,7 +1010,7 @@ function CompanyDocsTab({ profile, companyId, canEdit }) {
                   </div>
                 </div>
                 <div style={{display:'flex',gap:'8px',flexShrink:0}}>
-                  {doc.file_url && <a href={doc.file_url} target="_blank" rel="noopener noreferrer" style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'transparent',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',color:'var(--text-secondary)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,cursor:'pointer',textDecoration:'none'}}><Icon name="external-link" size={13}/>VIEW</a>}
+                  {doc.file_url && <SignedLink bucket={BUCKETS.HR_DOCUMENTS} path={doc.file_url} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'transparent',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',color:'var(--text-secondary)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700}}><Icon name="external-link" size={13}/>VIEW</SignedLink>}
                   {!canEdit && <button onClick={() => acknowledge(doc)} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--color-success-bg)',border:'1px solid rgba(58,170,106,0.3)',borderRadius:'var(--radius-sm)',color:'var(--color-success)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,cursor:'pointer'}}><Icon name="check" size={13}/>ACKNOWLEDGE</button>}
                 </div>
               </div>
@@ -1024,12 +1033,15 @@ function DocUploadModal({ companyId, profile, onClose, onSaved }) {
   async function save() {
     if (!form.title.trim()) { setError('Title required.'); return }
     setSaving(true); setError(null)
+    // file_url holds the storage PATH ({company}/{uuid}-{name}); a signed URL is made on View.
     let fileUrl = null
     if (file) {
-      const path = `${companyId}/${Date.now()}-${file.name}`
-      const { data: upData, error: upErr } = await supabase.storage.from('hr-documents').upload(path, file, { upsert: true, contentType: file.type })
-      if (upErr) { setError(upErr.message); setSaving(false); return }
-      fileUrl = supabase.storage.from('hr-documents').getPublicUrl(upData.path).data.publicUrl
+      let path
+      try { path = buildPath(BUCKETS.HR_DOCUMENTS, { companyId, filename: file.name }) }
+      catch (e) { setError(e.message); setSaving(false); return }
+      const { path: storedPath, error: upErr } = await uploadFile(BUCKETS.HR_DOCUMENTS, path, file)
+      if (upErr) { setError(upErr); setSaving(false); return }
+      fileUrl = storedPath
     }
     const { error: insErr } = await supabase.from('hr_document').insert({
       company_id: companyId,
@@ -1058,7 +1070,7 @@ function DocUploadModal({ companyId, profile, onClose, onSaved }) {
           <div><div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'5px'}}>Description</div><textarea style={{background:'var(--bg-input)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'9px 12px',fontSize:'13px',color:'var(--text-primary)',outline:'none',width:'100%',boxSizing:'border-box',fontFamily:'var(--font-body)',resize:'vertical',minHeight:'60px'}} value={form.description} onChange={e=>setForm(p=>({...p,description:e.target.value}))}/></div>
           <div><div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'5px'}}>Type</div><select style={{background:'var(--bg-input)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'9px 12px',fontSize:'13px',color:'var(--text-primary)',outline:'none',width:'100%',fontFamily:'var(--font-body)',cursor:'pointer'}} value={form.doc_type} onChange={e=>setForm(p=>({...p,doc_type:e.target.value}))}><option value="acknowledgment">Acknowledgment</option><option value="signature">Requires Signature</option><option value="informational">Informational</option></select></div>
           <label style={{display:'flex',alignItems:'center',gap:'10px',fontSize:'13px',color:'var(--text-primary)',cursor:'pointer'}}><input type="checkbox" checked={form.requires_signature} onChange={e=>setForm(p=>({...p,requires_signature:e.target.checked}))} style={{accentColor:'var(--accent)',width:'16px',height:'16px'}}/>Requires employee signature</label>
-          <div><div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'5px'}}>File (PDF, DOC...)</div><input type="file" accept=".pdf,.doc,.docx" onChange={e=>setFile(e.target.files?.[0]||null)} style={{fontSize:'13px',color:'var(--text-primary)'}}/></div>
+          <div><div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'5px'}}>File (PDF, DOC...)</div><input type="file" accept=".pdf,.doc,.docx" onChange={e=>setFile(e.target.files?.[0]||null)} style={{fontSize:'13px',color:'var(--text-primary)'}}/><UploadFormatNote /></div>
         </div>
         <div style={{display:'flex',gap:'10px',marginTop:'24px'}}>
           <button onClick={onClose} style={{flex:1,height:'44px',background:'transparent',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',color:'var(--text-secondary)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer'}}>CANCEL</button>

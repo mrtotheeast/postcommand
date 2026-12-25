@@ -6,6 +6,7 @@ import { atLeast, rolesAtOrAbove } from '../../config/roles'
 import { scopeToOwnEmployee, isOwnDataOnly } from '../../lib/scoping'
 import Icon from '../../components/ui/Icon'
 import { useToast } from '../../components/ui/Toast'
+import { EmployeeCombobox } from '../../components/ui/Combobox'
 
 const PTO_STATUSES = {
   pending:  { bg:'var(--color-warning-bg)',  color:'var(--color-warning)',  label:'Pending' },
@@ -242,10 +243,7 @@ export default function TimeOff() {
             {Object.entries(PTO_STATUSES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
           </select>
           {canReview && (
-            <select value={filterEmp} onChange={e => setFilterEmp(e.target.value)} style={selStyle}>
-              <option value="all">All Employees</option>
-              {employees.map(e => <option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-            </select>
+            <EmployeeCombobox employees={employees} value={filterEmp==='all'?'':filterEmp} onChange={v => setFilterEmp(v||'all')} placeholder="All employees" aria-label="Filter by employee" style={{ minWidth:'200px' }}/>
           )}
         </div>
 

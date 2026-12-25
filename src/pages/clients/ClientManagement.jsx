@@ -8,10 +8,17 @@ import Icon from '../../components/ui/Icon'
 import { useToast } from '../../components/ui/Toast'
 import ClientBilling from './ClientBilling'
 import ArchiveClientDialog from './ArchiveClientDialog'
+import { usePermission } from '../../hooks/usePermission'
+import { BUCKETS, buildPath, uploadFile, SignedLink } from '../../lib/storageFiles'
 import TaxExemptionFields, { TaxExemptionSummary, useCompanyJurisdictions, loadExemptions, validateExemptions, saveExemptions } from './TaxExemptionFields'
-import { dbErrorMessage } from '../../lib/dbErrors'
+import { dbErrorMessage, readableError } from '../../lib/dbErrors'
+import { FormField } from '../../components/ui/FormField'
+import { useFieldErrors } from '../../hooks/useFieldErrors'
+import { requireText, requireEmail } from '../../lib/formErrors'
 import ContractDrawer, { STATUS as SERVICE_STATUS, renewalFlag } from '../contracts/ContractDrawer'
 import { fmtDate as fmtContractDate } from '../contracts/ContractDialogs'
+import { blanksToNull, numberOrNull } from '../../lib/formValues'
+import UploadFormatNote from '../../components/ui/UploadFormatNote'
 
 const CONTRACT_STATUS = { active:{label:'Active',color:'var(--color-success)',bg:'var(--color-success-bg)'}, expired:{label:'Expired',color:'var(--color-danger)',bg:'var(--color-danger-bg)'}, pending:{label:'Pending',color:'var(--color-warning)',bg:'var(--color-warning-bg)'} }
 const CLIENT_STATUS = { active:{label:'Active',color:'var(--color-success)',bg:'var(--color-success-bg)'}, inactive:{label:'Inactive',color:'var(--text-muted)',bg:'var(--border)'}, suspended:{label:'Suspended',color:'var(--color-warning)',bg:'var(--color-warning-bg)'} }
@@ -49,6 +56,7 @@ export default function ClientManagement() {
   // View As aware. Same roles as the Clients nav item; the route itself has no role guard.
   const canView   = ['chief','super_admin'].includes(effectiveRole)
   const canDelete = atLeast(effectiveRole, 'chief')
+  const canEdit   = usePermission('clients.edit')
   const canBill   = ['chief','super_admin'].includes(effectiveRole)
   useEffect(() => {
     if (profileConfirmed && !canView) navigate('/dashboard', { replace: true })
@@ -134,7 +142,7 @@ export default function ClientManagement() {
       <p style={s.sub}>Manage client accounts, contracts, and onboarding.</p>
       <div style={{display:'flex',gap:'10px',marginBottom:'16px',flexWrap:'wrap'}}>
         <input style={s.inp} placeholder="Search clients..." value={search} onChange={e=>setSearch(e.target.value)} onFocus={e=>e.target.style.borderColor='var(--border-focus)'} onBlur={e=>e.target.style.borderColor='var(--border)'}/>
-        <button style={s.btn} onClick={()=>{setEditClient(null);setShowModal(true)}}><Icon name="plus" size={15}/>ADD CLIENT</button>
+        {canEdit && <button style={s.btn} onClick={()=>{setEditClient(null);setShowModal(true)}}><Icon name="plus" size={15}/>ADD CLIENT</button>}
       </div>
       <div style={{...s.card, overflowX:isMobile?'auto':'visible'}}>
         <table style={{width:'100%',borderCollapse:'collapse',minWidth:isMobile?'600px':'auto'}}>
@@ -153,8 +161,8 @@ export default function ClientManagement() {
                   <td style={s.td}><span style={{...s.pill,background:st.bg,color:st.color}}>{st.label}</span></td>
                   <td style={s.td} onClick={e=>e.stopPropagation()}>
                     <div style={{display:'flex',gap:'6px'}}>
-                      <button style={{...s.ghost,height:'32px',padding:'0 10px',fontSize:'11px'}} onClick={e=>{e.stopPropagation();setEditClient(c);setShowModal(true)}}><Icon name="edit-2" size={12}/>EDIT</button>
-                      {canDelete && (
+                      {canEdit && <button style={{...s.ghost,height:'32px',padding:'0 10px',fontSize:'11px'}} onClick={e=>{e.stopPropagation();setEditClient(c);setShowModal(true)}}><Icon name="edit-2" size={12}/>EDIT</button>}
+                      {canDelete && canEdit && (
                         <button
                           style={{display:'inline-flex',alignItems:'center',gap:'6px',height:'32px',padding:'0 10px',fontSize:'11px',background:'transparent',color:'var(--color-danger)',border:'1px solid rgba(224,85,85,0.3)',borderRadius:'var(--radius-sm)',cursor:'pointer',opacity:deleting===c.id?0.5:1,fontFamily:'var(--font-condensed)',letterSpacing:'0.5px'}}
                           onClick={e=>{e.stopPropagation();handleDelete(c)}}
@@ -190,10 +198,10 @@ export default function ClientManagement() {
               ))}
             </div>
             <div style={s.panelBody}>
-              {panelTab==='overview' && <ClientOverview client={selected} sites={clientSites(selected.id)} companyId={profile.company_id} />}
-              {panelTab==='contacts' && <ClientContactsTab client={selected} companyId={profile.company_id} />}
+              {panelTab==='overview' && <ClientOverview client={selected} sites={clientSites(selected.id)} />}
+              {panelTab==='contacts' && <ClientContactsTab client={selected} companyId={profile.company_id} canEdit={canEdit} />}
               {panelTab==='onboarding' && <ClientOnboarding client={selected} companyId={profile.company_id} />}
-              {panelTab==='contracts' && <ClientContracts client={selected} companyId={profile.company_id} role={effectiveRole} />}
+              {panelTab==='contracts' && <ClientContracts client={selected} companyId={profile.company_id} role={effectiveRole} canEdit={canEdit} />}
               {panelTab==='billing' && <ClientBilling client={selected} />}
             </div>
           </div>
@@ -207,7 +215,7 @@ export default function ClientManagement() {
   )
 }
 
-function ClientOverview({ client, sites, companyId }) {
+function ClientOverview({ client, sites }) {
   const toast = useToast()
   const [resending, setResending] = useState(false)
 
@@ -216,7 +224,7 @@ function ClientOverview({ client, sites, companyId }) {
     try {
       const firstName = client.contact_name?.split(' ')[0] || ''
       await supabase.functions.invoke('send-email', {
-        body: { type:'welcome', to:client.contact_email, firstName, company_id:companyId }
+        body: { type:'welcome', to:client.contact_email, data:{ firstName } }
       })
       toast('Invite sent to ' + client.contact_email)
     } catch(e) {
@@ -358,27 +366,31 @@ function ServiceContractsSection({ client, companyId, role }) {
   )
 }
 
-function ClientContracts({ client, companyId, role }) {
+// Contract files for one client (client_contract rows, files in client-contracts).
+// Also rendered by Settings > Contracts with filesOnly (no service-contracts list).
+export function ClientContracts({ client, companyId, role, canEdit, filesOnly = false }) {
   const toast = useToast()
   const [contracts,     setContracts]     = useState([])
   const [loading,       setLoading]       = useState(true)
   const [showNew,       setShowNew]       = useState(false)
-  const [form,          setForm]          = useState({ title:'', file_url:'', start_date:'', end_date:'', value:'', auto_renewal:false, status:'active' })
+  const [form,          setForm]          = useState({ title:'', file_url:'', start_date:'', end_date:'', value:'', status:'active' })
   const [saving,        setSaving]        = useState(false)
   const [uploadingFile, setUploadingFile] = useState(false)
+  const [savedMsg,      setSavedMsg]      = useState(null)
   const fileRef = useRef(null)
 
-  async function uploadFile(file) {
+  // client-contracts at {company}/{client}/{uuid}-{name}; file_url stores the PATH and
+  // View creates a signed URL.
+  async function uploadContractFile(file) {
     setUploadingFile(true)
     try {
-      const path = `${companyId}/${client.id}/${Date.now()}-${file.name}`
-      const { data, error } = await supabase.storage.from('client-contracts').upload(path, file, { upsert: true, contentType: file.type })
-      if (error) { toast('Upload failed: ' + error.message, 'error'); return }
-      const { data: { publicUrl } } = supabase.storage.from('client-contracts').getPublicUrl(data.path)
-      setForm(p => ({ ...p, file_url: publicUrl }))
+      const path = buildPath(BUCKETS.CLIENT_CONTRACTS, { companyId, clientId: client.id, filename: file.name })
+      const { path: storedPath, error } = await uploadFile(BUCKETS.CLIENT_CONTRACTS, path, file)
+      if (error) { toast(error, 'error'); return }
+      setForm(p => ({ ...p, file_url: storedPath }))
       toast('File uploaded')
     } catch(e) {
-      toast('Upload error: ' + (e.message || 'Unknown'), 'error')
+      toast(e?.message || 'The file could not be uploaded. Please try again.', 'error')
     } finally {
       setUploadingFile(false)
     }
@@ -386,21 +398,29 @@ function ClientContracts({ client, companyId, role }) {
 
   useEffect(() => {
     const _timer = setTimeout(() => setLoading(false), 10_000)
-    supabase.from('client_contract').select('*').eq('client_id',client.id).order('created_at',{ascending:false})
+    supabase.from('client_contract').select('*').eq('client_id',client.id).eq('company_id',companyId).order('created_at',{ascending:false})
       .then(({data})=>setContracts(data||[])).finally(()=>{ clearTimeout(_timer); setLoading(false) })
     return () => clearTimeout(_timer)
-  }, [client.id])
+  }, [client.id, companyId])
 
   async function save() {
     if (!form.title.trim()) return
     setSaving(true)
     try {
-      const { error } = await supabase.from('client_contract').insert({ client_id:client.id, company_id:companyId, ...form, value:Number(form.value)||null })
+      // Empty date, number and file fields must go to the database as null, not ''.
+      const row = blanksToNull({ ...form, value:numberOrNull(form.value) }, ['start_date','end_date','file_url'])
+      const { data: saved, error } = await supabase.from('client_contract').insert({ client_id:client.id, company_id:companyId, ...row }).select().single()
       if (error) throw error
-      setShowNew(false); setForm({title:'',file_url:'',start_date:'',end_date:'',value:'',auto_renewal:false,status:'active'})
+      setShowNew(false); setForm({title:'',file_url:'',start_date:'',end_date:'',value:'',status:'active'})
+      // Show the new contract right away, then refresh the list from the database.
+      if (saved) setContracts(prev => [saved, ...prev.filter(c => c.id !== saved.id)])
+      toast('Contract saved')
+      setSavedMsg(`"${saved?.title || form.title.trim()}" was saved.`)
+      setTimeout(() => setSavedMsg(null), 4000)
       const {data} = await supabase.from('client_contract').select('*').eq('client_id',client.id).eq('company_id',companyId).order('created_at',{ascending:false})
-      setContracts(data||[])
+      if (data) setContracts(data)
     } catch(e) {
+      toast(dbErrorMessage(e, { fallback:'The contract could not be saved.' }), 'error')
     } finally {
       setSaving(false)
     }
@@ -412,12 +432,13 @@ function ClientContracts({ client, companyId, role }) {
 
   return (
     <div style={{padding:'16px 20px'}}>
-      <ServiceContractsSection client={client} companyId={companyId} role={role} />
+      {!filesOnly && <ServiceContractsSection client={client} companyId={companyId} role={role} />}
 
       <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:'10px'}}>
         <div style={{fontSize:'10px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1.5px',fontFamily:'var(--font-condensed)'}}>Uploaded Documents ({contracts.length})</div>
       </div>
-      {!showNew ? (
+      {savedMsg && <div role="status" style={{display:'flex',alignItems:'center',gap:'6px',fontSize:'12px',color:'var(--color-success)',marginBottom:'10px'}}><Icon name="check-circle" size={13}/>{savedMsg}</div>}
+      {!canEdit ? null : !showNew ? (
         <button style={{...s.btn,marginBottom:'14px',height:'36px',fontSize:'12px',padding:'0 14px'}} onClick={()=>setShowNew(true)}><Icon name="upload" size={13}/>UPLOAD DOCUMENT</button>
       ) : (
         <div style={{background:'var(--bg-surface)',border:'1px solid var(--border)',borderRadius:'var(--radius-md)',padding:'14px',marginBottom:'14px'}}>
@@ -433,16 +454,12 @@ function ClientContracts({ client, companyId, role }) {
                 <button type="button" style={{...s.ghost,height:'34px',fontSize:'11px',padding:'0 12px',opacity:uploadingFile?0.6:1}} onClick={()=>fileRef.current?.click()} disabled={uploadingFile}>
                   <Icon name={uploadingFile?'loader':'upload'} size={13}/>{uploadingFile?'UPLOADING…':'UPLOAD FILE'}
                 </button>
-                {form.file_url && <a href={form.file_url} target="_blank" rel="noopener noreferrer" style={{fontSize:'12px',color:'var(--accent)',display:'inline-flex',alignItems:'center',gap:'4px',textDecoration:'none'}}><Icon name="external-link" size={11}/>View</a>}
+                {form.file_url && <SignedLink bucket={BUCKETS.CLIENT_CONTRACTS} path={form.file_url} style={{fontSize:'12px',color:'var(--accent)',display:'inline-flex',alignItems:'center',gap:'4px',background:'transparent',border:'none',padding:0}}><Icon name="external-link" size={11}/>View</SignedLink>}
               </div>
-              <input ref={fileRef} type="file" accept="application/pdf,.pdf,.doc,.docx" style={{display:'none'}} onChange={e=>{if(e.target.files[0])uploadFile(e.target.files[0]);e.target.value=''}}/>
-              <div style={{fontSize:'10px',color:'var(--text-muted)',fontFamily:'var(--font-condensed)',letterSpacing:'0.5px',marginBottom:'4px'}}>OR ENTER URL</div>
-              <input style={s.inp} value={form.file_url} onChange={e=>setForm(p=>({...p,file_url:e.target.value}))} onFocus={foc} onBlur={blr} placeholder="https://..."/>
+              <input ref={fileRef} type="file" accept="application/pdf,.pdf,.doc,.docx" style={{display:'none'}} onChange={e=>{if(e.target.files[0])uploadContractFile(e.target.files[0]);e.target.value=''}}/>
+              <UploadFormatNote />
             </div>
           </div>
-          <label style={{display:'flex',alignItems:'center',gap:'8px',fontSize:'13px',color:'var(--text-primary)',cursor:'pointer',marginBottom:'12px'}}>
-            <input type="checkbox" checked={form.auto_renewal} onChange={e=>setForm(p=>({...p,auto_renewal:e.target.checked}))} style={{accentColor:'var(--accent)',width:'16px',height:'16px'}}/>Auto-renewal
-          </label>
           <div style={{display:'flex',gap:'8px'}}>
             <button style={{...s.btn,height:'36px',fontSize:'12px',padding:'0 14px',opacity:(!form.title.trim()||saving)?0.6:1}} onClick={save} disabled={!form.title.trim()||saving}>{saving?'SAVING...':'SAVE'}</button>
             <button style={{...s.ghost,height:'36px',fontSize:'12px',padding:'0 12px'}} onClick={()=>setShowNew(false)}>CANCEL</button>
@@ -462,9 +479,8 @@ function ClientContracts({ client, companyId, role }) {
                 {c.start_date && <span>Start: {c.start_date}</span>}
                 {c.end_date && <span>End: {c.end_date}</span>}
                 {c.value && <span style={{color:'var(--accent)',fontWeight:600}}>$ {Number(c.value).toLocaleString()}</span>}
-                {c.auto_renewal && <span style={{color:'var(--color-info)'}}>Auto-renew ✓</span>}
               </div>
-              {c.file_url && <a href={c.file_url} target="_blank" rel="noopener noreferrer" style={{fontSize:'12px',color:'var(--accent)',display:'inline-flex',alignItems:'center',gap:'4px',marginTop:'8px',textDecoration:'none'}}><Icon name="external-link" size={11}/>View Contract</a>}
+              {c.file_url && <div style={{marginTop:'8px'}}><SignedLink bucket={BUCKETS.CLIENT_CONTRACTS} path={c.file_url} style={{fontSize:'12px',color:'var(--accent)',display:'inline-flex',alignItems:'center',gap:'4px',background:'transparent',border:'none',padding:0}}><Icon name="external-link" size={11}/>View Contract</SignedLink></div>}
             </div>
           )
         })
@@ -499,14 +515,32 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
   const [saving, setSaving] = useState(false)
   const [setupBilling, setSetupBilling] = useState(false)
 
+  const fe = useFieldErrors()
   function setF(k, v) { setForm(p => ({ ...p, [k]: v })) }
   function setS(k, v) { setSite(p => ({ ...p, [k]: v })) }
+  function checkClient() {
+    return fe.check({
+      company_name: requireText(form.company_name, 'Enter the client company name.'),
+      email: requireEmail(form.email, { required:false }),
+    })
+  }
+  function checkSite() {
+    const lat = site.latitude === '' ? null : Number(site.latitude)
+    const lng = site.longitude === '' ? null : Number(site.longitude)
+    const feet = site.geofence_feet === '' ? null : Number(site.geofence_feet)
+    return fe.check({
+      site_name: requireText(site.name, 'Enter a name for the first site.'),
+      latitude: lat != null && !(lat >= -90 && lat <= 90) ? 'Latitude must be a number between -90 and 90.' : null,
+      longitude: lng != null && !(lng >= -180 && lng <= 180) ? 'Longitude must be a number between -180 and 180.' : null,
+      geofence_feet: feet != null && !(feet > 0) ? 'Enter a geofence radius greater than 0 feet.' : null,
+    })
+  }
   const foc = e => e.target.style.borderColor = 'var(--border-focus)'
   const blr = e => e.target.style.borderColor = 'var(--border)'
 
   // Edit mode — single-step save
   async function saveEdit() {
-    if (!form.company_name.trim()) return
+    if (!checkClient()) return
     try { validateExemptions(tax.isTaxExempt, tax.rows) } catch (e) { toast(e.message, 'error'); return }
     setSaving(true)
     let ok = false
@@ -523,7 +557,7 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
       toast('Client saved')
       ok = true
     } catch (err) {
-      toast('Failed to save: ' + dbErrorMessage(err), 'error')
+      toast(readableError(err, { fallback:'Could not save the client. Please try again.' }), 'error')
     } finally {
       setSaving(false)
       if (ok) onSaved()
@@ -532,7 +566,7 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
 
   // Create mode — step 2: save client row, contact row, then site row
   async function saveFull() {
-    if (!site.name.trim()) return
+    if (!checkSite()) return
     setSaving(true)
     let ok = false
     try {
@@ -582,13 +616,13 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
       if (inviteEmail) {
         const firstName = form.contact_name.trim().split(' ')[0] || ''
         supabase.functions.invoke('send-email', {
-          body: { type: 'welcome', to: inviteEmail, firstName, company_id: companyId }
+          body: { type: 'welcome', to: inviteEmail, data: { firstName } }
         }).catch(() => {})
       }
       toast(inviteEmail ? `Client created — invite sent to ${inviteEmail}` : 'Client created')
       ok = newClient.id
     } catch (err) {
-      toast('Failed to save: ' + dbErrorMessage(err), 'error')
+      toast(readableError(err, { fallback:'Could not create the client. Please try again.' }), 'error')
     } finally {
       setSaving(false)
       if (ok) onSaved(ok, setupBilling)
@@ -605,9 +639,9 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
             <button style={{ background:'transparent', border:'none', color:'var(--text-muted)', cursor:'pointer', padding:'4px', display:'flex' }} onClick={onClose}><Icon name="x" size={18}/></button>
           </div>
           <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:'12px', marginBottom:'12px' }}>
-            <div><div style={s.lbl}>Company Name *</div><input style={s.inp} value={form.company_name} onChange={e=>setF('company_name',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Acme Corp"/></div>
+            <FormField label="Company Name" required labelStyle={s.lbl} style={{ marginBottom:0 }} {...fe.field('company_name')}><input style={s.inp} value={form.company_name} onChange={e=>setF('company_name',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Acme Corp"/></FormField>
             <div><div style={s.lbl}>Contact Name</div><input style={s.inp} value={form.contact_name} onChange={e=>setF('contact_name',e.target.value)} onFocus={foc} onBlur={blr}/></div>
-            <div><div style={s.lbl}>Contact Email</div><input style={s.inp} type="email" value={form.email} onChange={e=>setF('email',e.target.value)} onFocus={foc} onBlur={blr}/></div>
+            <FormField label="Contact Email" labelStyle={s.lbl} style={{ marginBottom:0 }} {...fe.field('email')}><input style={s.inp} type="email" value={form.email} onChange={e=>setF('email',e.target.value)} onFocus={foc} onBlur={blr}/></FormField>
             <div><div style={s.lbl}>Contact Phone</div><input style={s.inp} value={form.phone} onChange={e=>setF('phone',e.target.value)} onFocus={foc} onBlur={blr}/></div>
             <div style={{ gridColumn:'1/-1' }}><div style={s.lbl}>Billing Address</div><input style={s.inp} value={form.address} onChange={e=>setF('address',e.target.value)} onFocus={foc} onBlur={blr}/></div>
             <div><div style={s.lbl}>Client Status</div><select style={{ ...s.inp, cursor:'pointer' }} value={form.contract_status} onChange={e=>setF('contract_status',e.target.value)}>{Object.entries(CLIENT_STATUS).map(([k,v])=><option key={k} value={k}>{v.label}</option>)}</select></div>
@@ -620,7 +654,7 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
           </div>
           <div style={{ marginBottom:'18px' }}><div style={s.lbl}>Notes</div><textarea style={{ ...s.inp, minHeight:'60px', resize:'vertical', lineHeight:1.5 }} value={form.notes} onChange={e=>setF('notes',e.target.value)} onFocus={foc} onBlur={blr}/></div>
           <div style={{ display:'flex', gap:'10px' }}>
-            <button style={{ ...s.btn, opacity:(!form.company_name.trim()||saving)?0.6:1 }} onClick={saveEdit} disabled={!form.company_name.trim()||saving}>{saving?'SAVING...':'SAVE CHANGES'}</button>
+            <button style={{ ...s.btn, opacity:saving?0.6:1 }} onClick={saveEdit} disabled={saving}>{saving?'SAVING...':'SAVE CHANGES'}</button>
             <button style={s.ghost} onClick={onClose}>CANCEL</button>
           </div>
         </div>
@@ -639,9 +673,9 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
           </div>
           <div style={{ fontSize:'11px', color:'var(--text-muted)', marginBottom:'18px', fontFamily:'var(--font-condensed)', letterSpacing:'1px' }}>STEP 1 OF 2 — BASIC INFO</div>
           <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:'12px', marginBottom:'16px' }}>
-            <div><div style={s.lbl}>Company Name *</div><input style={s.inp} value={form.company_name} onChange={e=>setF('company_name',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Acme Corp"/></div>
+            <FormField label="Company Name" required labelStyle={s.lbl} style={{ marginBottom:0 }} {...fe.field('company_name')}><input style={s.inp} value={form.company_name} onChange={e=>setF('company_name',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Acme Corp"/></FormField>
             <div><div style={s.lbl}>Contact Name</div><input style={s.inp} value={form.contact_name} onChange={e=>setF('contact_name',e.target.value)} onFocus={foc} onBlur={blr}/></div>
-            <div><div style={s.lbl}>Contact Email</div><input style={s.inp} type="email" value={form.email} onChange={e=>setF('email',e.target.value)} onFocus={foc} onBlur={blr}/></div>
+            <FormField label="Contact Email" labelStyle={s.lbl} style={{ marginBottom:0 }} {...fe.field('email')}><input style={s.inp} type="email" value={form.email} onChange={e=>setF('email',e.target.value)} onFocus={foc} onBlur={blr}/></FormField>
             <div><div style={s.lbl}>Contact Phone</div><input style={s.inp} value={form.phone} onChange={e=>setF('phone',e.target.value)} onFocus={foc} onBlur={blr}/></div>
             <div style={{ gridColumn:'1/-1' }}><div style={s.lbl}>Billing Address</div><input style={s.inp} value={form.address} onChange={e=>setF('address',e.target.value)} onFocus={foc} onBlur={blr} placeholder="123 Main St, Suite 100"/></div>
             <div style={{ gridColumn:'1/-1', fontSize:'10px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1.5px', fontFamily:'var(--font-condensed)', marginTop:'6px' }}>Contract Details</div>
@@ -652,7 +686,7 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
             <TaxExemptionFields value={tax} onChange={setTax} jurisdictions={jurisdictions} />
           </div>
           <div style={{ display:'flex', gap:'10px' }}>
-            <button style={{ ...s.btn, opacity:!form.company_name.trim()?0.6:1 }} onClick={()=>{ try { validateExemptions(tax.isTaxExempt, tax.rows); setStep('site') } catch (e) { toast(e.message, 'error') } }} disabled={!form.company_name.trim()}>NEXT: SITE INFO <Icon name="arrow-right" size={14}/></button>
+            <button style={s.btn} onClick={()=>{ if (!checkClient()) return; try { validateExemptions(tax.isTaxExempt, tax.rows); setStep('site') } catch (e) { toast(e.message, 'error') } }}>NEXT: SITE INFO <Icon name="arrow-right" size={14}/></button>
             <button style={s.ghost} onClick={onClose}>CANCEL</button>
           </div>
         </div>
@@ -671,13 +705,13 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
           </div>
           <div style={{ fontSize:'11px', color:'var(--text-muted)', marginBottom:'18px', fontFamily:'var(--font-condensed)', letterSpacing:'1px' }}>STEP 2 OF 2 — SITE INFORMATION</div>
           <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:'12px', marginBottom:'16px' }}>
-            <div style={{ gridColumn:'1/-1' }}><div style={s.lbl}>Site Name *</div><input style={s.inp} value={site.name} onChange={e=>setS('name',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Main Office"/></div>
+            <FormField label="Site Name" required labelStyle={s.lbl} style={{ gridColumn:'1/-1', marginBottom:0 }} {...fe.field('site_name')}><input style={s.inp} value={site.name} onChange={e=>setS('name',e.target.value)} onFocus={foc} onBlur={blr} placeholder="Main Office"/></FormField>
             <div style={{ gridColumn:'1/-1' }}><div style={s.lbl}>Site Address</div><input style={s.inp} value={site.address} onChange={e=>setS('address',e.target.value)} onFocus={foc} onBlur={blr} placeholder="123 Main St"/></div>
             <div><div style={s.lbl}>City</div><input style={s.inp} value={site.city} onChange={e=>setS('city',e.target.value)} onFocus={foc} onBlur={blr}/></div>
             <div><div style={s.lbl}>State</div><input style={s.inp} value={site.state} onChange={e=>setS('state',e.target.value)} onFocus={foc} onBlur={blr} placeholder="DC"/></div>
-            <div><div style={s.lbl}>Latitude</div><input style={s.inp} type="number" step="any" value={site.latitude} onChange={e=>setS('latitude',e.target.value)} onFocus={foc} onBlur={blr} placeholder="38.9072"/></div>
-            <div><div style={s.lbl}>Longitude</div><input style={s.inp} type="number" step="any" value={site.longitude} onChange={e=>setS('longitude',e.target.value)} onFocus={foc} onBlur={blr} placeholder="-77.0369"/></div>
-            <div style={{ gridColumn:'1/-1' }}><div style={s.lbl}>Geofence Radius (feet)</div><input style={s.inp} type="number" value={site.geofence_feet} onChange={e=>setS('geofence_feet',e.target.value)} onFocus={foc} onBlur={blr} placeholder="500"/></div>
+            <FormField label="Latitude" labelStyle={s.lbl} style={{ marginBottom:0 }} {...fe.field('latitude')}><input style={s.inp} type="number" step="any" value={site.latitude} onChange={e=>setS('latitude',e.target.value)} onFocus={foc} onBlur={blr} placeholder="38.9072"/></FormField>
+            <FormField label="Longitude" labelStyle={s.lbl} style={{ marginBottom:0 }} {...fe.field('longitude')}><input style={s.inp} type="number" step="any" value={site.longitude} onChange={e=>setS('longitude',e.target.value)} onFocus={foc} onBlur={blr} placeholder="-77.0369"/></FormField>
+            <FormField label="Geofence Radius (feet)" labelStyle={s.lbl} style={{ gridColumn:'1/-1', marginBottom:0 }} {...fe.field('geofence_feet')}><input style={s.inp} type="number" value={site.geofence_feet} onChange={e=>setS('geofence_feet',e.target.value)} onFocus={foc} onBlur={blr} placeholder="500"/></FormField>
           </div>
           {canBill && (
             <label style={{ display:'flex', alignItems:'center', gap:'8px', fontSize:'13px', color:'var(--text-secondary)', marginBottom:'16px', cursor:'pointer' }}>
@@ -686,8 +720,8 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
             </label>
           )}
           <div style={{ display:'flex', gap:'10px' }}>
-            <button style={{ ...s.btn, opacity:(!site.name.trim()||saving)?0.6:1 }} onClick={saveFull} disabled={!site.name.trim()||saving}>{saving?'SAVING...':'CREATE CLIENT'}</button>
-            <button style={s.ghost} onClick={()=>setStep('client')}>BACK</button>
+            <button style={{ ...s.btn, opacity:saving?0.6:1 }} onClick={saveFull} disabled={saving}>{saving?'SAVING...':'CREATE CLIENT'}</button>
+            <button style={s.ghost} onClick={()=>{ fe.reset(); setStep('client') }}>BACK</button>
           </div>
         </div>
       </div>
@@ -696,7 +730,7 @@ function ClientFormModal({ client, companyId, onClose, onSaved, canBill }) {
 
 }
 
-function ClientContactsTab({ client, companyId }) {
+function ClientContactsTab({ client, companyId, canEdit }) {
   const toast = useToast()
   const [contacts, setContacts] = useState([])
   const [loading,  setLoading]  = useState(true)
@@ -704,6 +738,8 @@ function ClientContactsTab({ client, companyId }) {
   const [saving,   setSaving]   = useState(false)
   const [sending,  setSending]  = useState(null) // contact id being invited
   const [form, setForm] = useState({ full_name:'', email:'', phone:'' })
+  const fe = useFieldErrors()
+  const clbl = { fontSize:'11px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'4px' }
   const foc = e => e.target.style.borderColor = 'var(--border-focus)'
   const blr = e => e.target.style.borderColor = 'var(--border)'
 
@@ -719,7 +755,10 @@ function ClientContactsTab({ client, companyId }) {
   useEffect(() => { load() }, [client.id])
 
   async function addContact() {
-    if (!form.full_name.trim() && !form.email.trim()) return
+    if (!fe.check({
+      full_name: requireText(form.full_name, "Enter the contact's name."),
+      email: requireEmail(form.email, { required:false }),
+    })) return
     setSaving(true)
     try {
       const { error } = await supabase.from('client_contact').insert({
@@ -734,7 +773,7 @@ function ClientContactsTab({ client, companyId }) {
       if (form.email.trim()) {
         const firstName = form.full_name.trim().split(' ')[0] || ''
         supabase.functions.invoke('send-email', {
-          body: { type: 'welcome', to: form.email.trim(), firstName, company_id: companyId }
+          body: { type: 'welcome', to: form.email.trim(), data: { firstName } }
         }).catch(() => {})
         toast(`Contact added — invite sent to ${form.email.trim()}`)
       } else {
@@ -744,7 +783,7 @@ function ClientContactsTab({ client, companyId }) {
       setShowAdd(false)
       load()
     } catch(e) {
-      toast(e.message || 'Failed to add contact', 'error')
+      toast(readableError(e, { fallback:'Could not add this contact. Please try again.' }), 'error')
     } finally { setSaving(false) }
   }
 
@@ -776,7 +815,7 @@ function ClientContactsTab({ client, companyId }) {
     try {
       const firstName = contact.full_name?.split(' ')[0] || ''
       await supabase.functions.invoke('send-email', {
-        body: { type: 'welcome', to: contact.email, firstName, company_id: companyId }
+        body: { type: 'welcome', to: contact.email, data: { firstName } }
       })
       toast(`Invite sent to ${contact.email}`)
     } catch { toast('Failed to send invite', 'error') }
@@ -789,17 +828,17 @@ function ClientContactsTab({ client, companyId }) {
     <div style={{padding:'16px 20px'}}>
       <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:'14px'}}>
         <div style={{fontSize:'10px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1.5px',fontFamily:'var(--font-condensed)'}}>Contacts ({contacts.length})</div>
-        <button style={{...s.btn,height:'30px',fontSize:'11px',padding:'0 12px'}} onClick={()=>setShowAdd(o=>!o)}>
+        {canEdit && <button style={{...s.btn,height:'30px',fontSize:'11px',padding:'0 12px'}} onClick={()=>{ fe.reset(); setShowAdd(o=>!o) }}>
           <Icon name="plus" size={12}/>{showAdd ? 'CANCEL' : 'ADD CONTACT'}
-        </button>
+        </button>}
       </div>
 
       {showAdd && (
         <div style={{background:'var(--bg-surface)',border:'1px solid var(--border)',borderRadius:'var(--radius-md)',padding:'14px',marginBottom:'14px'}}>
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px',marginBottom:'10px'}}>
-            <div style={{gridColumn:'1/-1'}}><div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'4px'}}>Full Name</div><input style={s.inp} value={form.full_name} onChange={e=>setForm(p=>({...p,full_name:e.target.value}))} onFocus={foc} onBlur={blr} placeholder="Jane Smith"/></div>
-            <div><div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'4px'}}>Email</div><input style={s.inp} type="email" value={form.email} onChange={e=>setForm(p=>({...p,email:e.target.value}))} onFocus={foc} onBlur={blr} placeholder="jane@acme.com"/></div>
-            <div><div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'4px'}}>Phone</div><input style={s.inp} value={form.phone} onChange={e=>setForm(p=>({...p,phone:e.target.value}))} onFocus={foc} onBlur={blr} placeholder="(410) 555-0000"/></div>
+            <FormField label="Full Name" required labelStyle={clbl} style={{ gridColumn:'1/-1', marginBottom:0 }} {...fe.field('full_name')}><input style={s.inp} value={form.full_name} onChange={e=>setForm(p=>({...p,full_name:e.target.value}))} onFocus={foc} onBlur={blr} placeholder="Jane Smith"/></FormField>
+            <FormField label="Email" labelStyle={clbl} style={{ marginBottom:0 }} {...fe.field('email')}><input style={s.inp} type="email" value={form.email} onChange={e=>setForm(p=>({...p,email:e.target.value}))} onFocus={foc} onBlur={blr} placeholder="jane@acme.com"/></FormField>
+            <FormField label="Phone" labelStyle={clbl} style={{ marginBottom:0 }} {...fe.field('phone')}><input style={s.inp} value={form.phone} onChange={e=>setForm(p=>({...p,phone:e.target.value}))} onFocus={foc} onBlur={blr} placeholder="(410) 555-0000"/></FormField>
           </div>
           <button style={{...s.btn,height:'34px',fontSize:'12px',padding:'0 14px',opacity:saving?0.6:1}} onClick={addContact} disabled={saving}>
             <Icon name="user-plus" size={13}/>{saving?'SAVING...':'SAVE CONTACT'}
@@ -821,7 +860,7 @@ function ClientContactsTab({ client, companyId }) {
             </div>
             <div style={{display:'flex',gap:'6px',marginTop:'6px'}}>
               {[['is_site_contact','SITE'],['is_billing_contact','BILLING']].map(([field,label]) => (
-                <button key={field} onClick={()=>toggleRole(c, field)} title={`${c[field]?'Remove as':'Set as'} ${label.toLowerCase()} contact (Schedule A)`}
+                <button key={field} onClick={()=>canEdit && toggleRole(c, field)} disabled={!canEdit} title={`${c[field]?'Remove as':'Set as'} ${label.toLowerCase()} contact (Schedule A)`}
                   style={{fontSize:'10px',fontWeight:700,padding:'2px 8px',borderRadius:'8px',cursor:'pointer',fontFamily:'var(--font-condensed)',letterSpacing:'0.5px',
                     border:`1px solid ${c[field]?'var(--accent-border)':'var(--border)'}`,background:c[field]?'var(--accent-bg)':'transparent',color:c[field]?'var(--accent)':'var(--text-muted)'}}>
                   {c[field] ? '✓ ' : ''}{label}
@@ -832,12 +871,12 @@ function ClientContactsTab({ client, companyId }) {
             {c.phone && <div style={{fontSize:'12px',color:'var(--text-muted)',marginTop:'1px'}}>{c.phone}</div>}
           </div>
           <div style={{display:'flex',gap:'6px',flexShrink:0}}>
-            {c.email && (
+            {canEdit && c.email && (
               <button onClick={()=>sendInvite(c)} disabled={sending===c.id} title="Send invite" style={{background:'transparent',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',color:'var(--text-muted)',cursor:'pointer',padding:'5px 8px',display:'flex',alignItems:'center',gap:'4px',fontSize:'11px',fontFamily:'var(--font-condensed)',opacity:sending===c.id?0.5:1}}>
                 <Icon name="send" size={12}/>{sending===c.id?'...':'INVITE'}
               </button>
             )}
-            {!c.is_main_contact && (
+            {canEdit && !c.is_main_contact && (
               <button onClick={()=>removeContact(c.id)} title="Remove contact" style={{background:'transparent',border:'none',color:'var(--text-muted)',cursor:'pointer',padding:'6px',display:'flex',alignItems:'center'}}>
                 <Icon name="trash-2" size={13}/>
               </button>

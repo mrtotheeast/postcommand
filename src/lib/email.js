@@ -24,6 +24,10 @@ export async function emailSchedulePublished({ to, firstName, shiftCount, period
   return sendEmail('schedule_published', to, { firstName, shiftCount, period })
 }
 
+export async function emailScheduleUpdated({ to, firstName, shiftCount, period }) {
+  return sendEmail('schedule_updated', to, { firstName, shiftCount, period })
+}
+
 export async function emailTrainingAssigned({ to, firstName, courseTitle, dueDate, duration }) {
   return sendEmail('training_assigned', to, { firstName, courseTitle, dueDate, duration })
 }

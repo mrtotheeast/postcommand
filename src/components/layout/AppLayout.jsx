@@ -3,7 +3,8 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
 import { useTheme } from '../../context/ThemeContext'
 import { useNotifications } from '../../context/NotificationContext'
-import { NAV_ITEMS, ROLE_LABELS, ROLE_LEVELS, atLeast } from '../../config/roles'
+import { NAV_ITEMS, NAV_PERMISSION_KEYS, LIMITED_ACCESS_PATHS, ROLE_LABELS, ROLE_LEVELS, atLeast } from '../../config/roles'
+import { usePermissions } from '../../hooks/usePermission'
 import { isNative } from '../../lib/platform'
 import { supabase } from '../../lib/supabase'
 import Icon from '../ui/Icon'
@@ -80,7 +81,8 @@ const s = {
 }
 
 export default function AppLayout({ children }) {
-  const { profile, signOut, viewRole, switchViewAs, exitViewAs, effectiveRole, isPlatformAdmin, inviteClaim, clearInviteClaim } = useAuth()
+  const { profile, signOut, viewRole, switchViewAs, exitViewAs, effectiveRole, isPlatformAdmin, inviteClaim, clearInviteClaim, accessState } = useAuth()
+  const limited = accessState === 'limited'
   const toast = useToast()
   const { isDark, toggleTheme } = useTheme()
   const { badges, totalUnread, notifications, markAllRead, markRead } = useNotifications()
@@ -189,6 +191,7 @@ export default function AppLayout({ children }) {
   }, [])
 
   const native = isNative()
+  const { can: navCan } = usePermissions(NAV_PERMISSION_KEYS)
   const visibleSections = useMemo(() => {
     const MILITARY = new Set(['officer','corporal','sergeant','lieutenant','chief'])
     // Veto applies whenever the EFFECTIVE role being evaluated is a custom slug.
@@ -200,6 +203,8 @@ export default function AppLayout({ children }) {
         items: sec.items.filter(item => {
           if (native && item.hideOnNative) return false
           if (item.hideInSidebar) return false
+          if (limited) return LIMITED_ACCESS_PATHS.includes(item.path)    // view-only account
+          if (item.permission && !navCan[item.permission]) return false   // database has_permission
           if (item.id === 'admin') return isPlatformAdmin   // Platform: platform-owner company only
           // Accounting: the permission matrix can hide or add nav items.
           if (role === 'accounting' && customRolePerms) {
@@ -226,7 +231,7 @@ export default function AppLayout({ children }) {
         }),
       }))
       .filter(sec => sec.items.length > 0)
-  }, [role, native, customRolePerms, isPlatformAdmin])
+  }, [role, native, customRolePerms, isPlatformAdmin, navCan, limited])
 
   const initials = profile ? `${profile.first_name?.[0]??''}${profile.last_name?.[0]??''}`.toUpperCase() || 'U' : 'U'
   const pageTitle = visibleSections.flatMap(s => s.items).find(item => location.pathname.startsWith(item.path))?.label ?? 'Command Center'
@@ -345,7 +350,7 @@ export default function AppLayout({ children }) {
 
   return (
     <div style={s.shell}>
-      {showTour && profile && <GuidedTour profile={profile} onDone={endTour} />}
+      {showTour && profile && !limited && <GuidedTour profile={profile} onDone={endTour} />}
       {!isMobile && (
         <>
           <aside
@@ -448,7 +453,14 @@ export default function AppLayout({ children }) {
             <span style={{ fontWeight:400, letterSpacing:'0.5px', opacity:0.9 }}>· Screens only: data access still follows your real login ({ROLE_LABELS[actualRole] || actualRole}), so this can't show what {ROLE_LABELS[viewRole] || viewRole} is permitted to read.</span>
           </button>
         )}
-        <main style={s.content} id="main-content" data-tour="main">{noInvitation ? <NoInvitation reason={inviteClaim.status} /> : children}</main>
+        <main style={s.content} id="main-content" data-tour="main">
+          {limited && (
+            <div role="status" style={{margin:'16px 24px 0',padding:'12px 16px',borderRadius:'var(--radius-md)',background:'var(--color-warning-bg)',border:'1px solid var(--color-warning)',color:'var(--text-primary)',fontSize:'13px',lineHeight:1.5}}>
+              <strong>Your account is view-only.</strong> You can see your profile, trainings, write-ups and documents. Contact your supervisor if you have questions about your account.
+            </div>
+          )}
+          {noInvitation ? <NoInvitation reason={inviteClaim.status} /> : children}
+        </main>
       </div>
     </div>
   )

@@ -1,4 +1,5 @@
-import { Routes, Route, Navigate, useNavigate } from 'react-router-dom'
+import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom'
+import { LIMITED_ACCESS_PATHS } from './config/roles'
 import { useEffect } from 'react'
 import { useAuth } from './context/AuthContext'
 import { supabase } from './lib/supabase'
@@ -8,6 +9,7 @@ import PrivacyBanner from './components/ui/PrivacyBanner'
 import Login from './pages/auth/Login'
 import Register from './pages/auth/Register'
 import SetPassword from './pages/auth/SetPassword'
+import ResetPassword from './pages/auth/ResetPassword'
 import Dashboard from './pages/dashboard/Dashboard'
 import Personnel from './pages/personnel/Personnel'
 import Scheduling from './pages/scheduling/Scheduling'
@@ -34,8 +36,10 @@ import Inbox from './pages/inbox/Inbox'
 import Archived from './pages/archived/Archived'
 import SuperAdmin from './pages/admin/SuperAdmin'
 import Help from './pages/help/Help'
+import MyRecord from './pages/myrecord/MyRecord'
 import AuditLog from './pages/audit/AuditLog'
 import Payroll from './pages/payroll/Payroll'
+import RequirePermission from './components/layout/RequirePermission'
 import PerformanceReviews from './pages/reviews/PerformanceReviews'
 import ClientManagement from './pages/clients/ClientManagement'
 import Contracts from './pages/contracts/Contracts'
@@ -55,13 +59,18 @@ function ComingSoon({ name }) {
 const Spinner = () => <div style={{minHeight:'100vh',backgroundColor:'var(--bg-base)',display:'flex',alignItems:'center',justifyContent:'center'}}><style>{`@keyframes spinY{0%{transform:rotateY(0deg)}100%{transform:rotateY(360deg)}}`}</style><img src="/app-icon-transparent.png" alt="PostCommand" style={{width:'80px',height:'80px',objectFit:'contain',animation:'spinY 1.4s linear infinite',transformStyle:'preserve-3d'}}/></div>
 
 function ProtectedRoute({ children }) {
-  const { isAuthenticated, loading, role, needsPassword } = useAuth()
+  const { isAuthenticated, loading, role, needsPassword, accessState } = useAuth()
+  const location = useLocation()
   if (loading) return <Spinner />
   if (!isAuthenticated) return <Navigate to="/login" replace />
   // Redirect invited employees/clients to set a password before accessing any page.
   // Checks password_set === false strictly — null (legacy users) never redirects.
   if (needsPassword) return <Navigate to="/set-password" replace />
   if (role === 'client') return <Navigate to="/portal" replace />
+  // employee_access_state: wait for it, then keep limited (view-only) accounts on their pages.
+  if (role && accessState === null) return <Spinner />
+  if (accessState === 'none') return <Spinner />   // being signed out
+  if (accessState === 'limited' && !LIMITED_ACCESS_PATHS.some(p => location.pathname.startsWith(p))) return <Navigate to="/my-record" replace />
   return <AppLayout>{children}</AppLayout>
 }
 // Platform area (/admin): platform-owner company AND super_admin. Waits for the
@@ -151,6 +160,7 @@ export default function App() {
       <Route path="/reciprocity" element={<CCWMap />} />
       <Route path="/support"     element={<Support />} />
       <Route path="/auth/callback" element={<AuthCallback />} />
+      <Route path="/reset-password" element={<ResetPassword />} />
       <Route path="/login"         element={isAuthenticated ? <Navigate to={role === 'client' ? '/portal' : '/dashboard'} replace /> : <Login />} />
       <Route path="/register"      element={isAuthenticated ? <Navigate to="/dashboard" replace /> : <Register />} />
       <Route path="/set-password"  element={<PasswordSetupRoute><SetPassword /></PasswordSetupRoute>} />
@@ -168,9 +178,9 @@ export default function App() {
       <Route path="/sos"     element={<ProtectedRoute><SOS /></ProtectedRoute>} />
       <Route path="/sites"      element={<ProtectedRoute><SiteManagement /></ProtectedRoute>} />
       <Route path="/hr"         element={<ProtectedRoute><HR /></ProtectedRoute>} />
-      <Route path="/invoices"   element={<ProtectedRoute><InvoicesPage /></ProtectedRoute>} />
+      <Route path="/invoices"   element={<ProtectedRoute><RequirePermission permission="invoices.view"><InvoicesPage /></RequirePermission></ProtectedRoute>} />
       <Route path="/uniforms"   element={<ProtectedRoute><UniformsPage /></ProtectedRoute>} />
-      <Route path="/reports"    element={<ProtectedRoute><Reports /></ProtectedRoute>} />
+      <Route path="/reports"    element={<ProtectedRoute><RequirePermission permission="reports.view"><Reports /></RequirePermission></ProtectedRoute>} />
       <Route path="/messaging" element={<ProtectedRoute><Messaging /></ProtectedRoute>} />
       <Route path="/settings"   element={<ProtectedRoute><Settings /></ProtectedRoute>} />
       <Route path="/billing"    element={<ProtectedRoute><Billing /></ProtectedRoute>} />
@@ -182,8 +192,9 @@ export default function App() {
       <Route path="/clients"    element={<ProtectedRoute><ClientManagement /></ProtectedRoute>} />
       <Route path="/contracts"  element={<ProtectedRoute><Contracts /></ProtectedRoute>} />
       <Route path="/help"       element={<ProtectedRoute><Help /></ProtectedRoute>} />
+      <Route path="/my-record"  element={<ProtectedRoute><MyRecord /></ProtectedRoute>} />
       <Route path="/audit"      element={<ProtectedRoute><AuditLog /></ProtectedRoute>} />
-      <Route path="/payroll"    element={<ProtectedRoute><Payroll /></ProtectedRoute>} />
+      <Route path="/payroll"    element={<ProtectedRoute><RequirePermission permission="payroll.view"><Payroll /></RequirePermission></ProtectedRoute>} />
       <Route path="/time-off"   element={<ProtectedRoute><TimeOff /></ProtectedRoute>} />
       <Route path="/availability" element={<ProtectedRoute><Availability /></ProtectedRoute>} />
       <Route path="*" element={<Navigate to="/dashboard" replace />} />

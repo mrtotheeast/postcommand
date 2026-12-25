@@ -4,6 +4,8 @@ import { supabase } from '../../lib/supabase'
 import { withLoadTimeout } from '../../lib/withLoadTimeout'
 import { atLeast } from '../../config/roles'
 import Icon from '../../components/ui/Icon'
+import { useToast } from '../../components/ui/Toast'
+import { dbErrorMessage } from '../../lib/dbErrors'
 
 function fmtTime(ts) {
   return new Date(ts).toLocaleTimeString('en-US', { hour:'numeric', minute:'2-digit', hour12:true })
@@ -19,6 +21,7 @@ function roleLabel(role) {
 
 export default function Messaging() {
   const { profile } = useAuth()
+  const toast = useToast()
 
   // ── Personal channels / chat state ─────────────────────────────────────────
   const [activeTab, setActiveTab]             = useState('channels')
@@ -233,8 +236,11 @@ export default function Messaging() {
     }
     const channelId = activeTab === 'channels' ? activeChannel : getDMId(profile.employee_id||'', activeDM)
     setSending(true)
-    await supabase.from('message').insert({ company_id:profile.company_id, channel_id:channelId, channel_name:activeTab==='channels'?ch?.name:'DM', sender_id:profile.employee_id||null, sender_name:`${profile.first_name} ${profile.last_name}`, sender_role:profile.role, content:input.trim() })
-    setInput(''); setSending(false); inputRef.current?.focus()
+    // sender_id, sender_name and sender_role are stamped by the database on insert.
+    const { error } = await supabase.from('message').insert({ company_id:profile.company_id, channel_id:channelId, channel_name:activeTab==='channels'?ch?.name:'DM', content:input.trim() })
+    setSending(false)
+    if (error) { toast(dbErrorMessage(error, { fallback:'Message could not be sent.' }), 'error'); return }  // keep the typed text
+    setInput(''); inputRef.current?.focus()
   }
 
   async function createGroup() {

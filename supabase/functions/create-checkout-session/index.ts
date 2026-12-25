@@ -1,64 +1,61 @@
-import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+// Stripe Checkout (subscription) for the caller's own company.
+// Caller must be signed in and a super_admin (same gate as Billing.jsx; no
+// billing permission key exists yet). company_id and user_email in the body are
+// ignored: the company comes from the caller and the email from their JWT.
+// success_url / cancel_url must be on an allowed app origin.
+import { requireCaller, requireCompany, HttpError, json, preflight, errorResponse, allowedUrl, APP_ORIGIN } from '../_shared/auth.ts'
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-}
-
-serve(async (req) => {
-  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
-
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return preflight()
   try {
-    const { price_id, company_id, user_email, success_url, cancel_url } = await req.json()
+    const caller = await requireCaller(req)
+    const companyId = requireCompany(caller)
+    const { data: me } = await caller.userClient.from('user_profile').select('role').eq('id', caller.user.id).maybeSingle()
+    if (me?.role !== 'super_admin') throw new HttpError(403, 'Forbidden')
 
-    if (!price_id || !company_id) {
-      return new Response(JSON.stringify({ error: 'price_id and company_id required' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
-    }
+    const body = await req.json().catch(() => ({}))
+    const priceId = typeof body?.price_id === 'string' ? body.price_id : ''
+    if (!/^price_[A-Za-z0-9]+$/.test(priceId)) throw new HttpError(400, 'price_id required')
+    const successUrl = allowedUrl(body?.success_url) || `${APP_ORIGIN}/billing?success=true`
+    const cancelUrl  = allowedUrl(body?.cancel_url)  || `${APP_ORIGIN}/billing`
 
     const stripeKey = Deno.env.get('STRIPE_SECRET_KEY')
-    if (!stripeKey) throw new Error('STRIPE_SECRET_KEY not configured in Supabase secrets')
+    if (!stripeKey) throw new Error('STRIPE_SECRET_KEY not configured')
 
-    const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!)
-
-    // Get or create Stripe customer
-    const { data: sub } = await supabase.from('company_subscription').select('stripe_customer_id').eq('company_id', company_id).maybeSingle()
+    // Get or create the Stripe customer for this company
+    const { data: sub } = await caller.admin.from('company_subscription').select('stripe_customer_id').eq('company_id', companyId).maybeSingle()
     let customerId = sub?.stripe_customer_id
-
     if (!customerId) {
       const custRes = await fetch('https://api.stripe.com/v1/customers', {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${stripeKey}`, 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ email: user_email || '', 'metadata[company_id]': company_id }),
+        body: new URLSearchParams({ email: caller.email || '', 'metadata[company_id]': companyId }),
       })
       const cust = await custRes.json()
       if (!custRes.ok) throw new Error(cust.error?.message || 'Failed to create Stripe customer')
       customerId = cust.id
-      await supabase.from('company_subscription').upsert({ company_id, stripe_customer_id: customerId }, { onConflict: 'company_id' })
+      await caller.admin.from('company_subscription').upsert({ company_id: companyId, stripe_customer_id: customerId }, { onConflict: 'company_id' })
     }
 
-    // Create checkout session
     const params = new URLSearchParams({
       customer: customerId,
       mode: 'subscription',
-      'line_items[0][price]': price_id,
+      'line_items[0][price]': priceId,
       'line_items[0][quantity]': '1',
-      success_url: success_url || `${req.headers.get('origin')}/billing?success=true`,
-      cancel_url: cancel_url || `${req.headers.get('origin')}/billing`,
-      'metadata[company_id]': company_id,
-      'subscription_data[metadata][company_id]': company_id,
+      success_url: successUrl,
+      cancel_url: cancelUrl,
+      'metadata[company_id]': companyId,
+      'subscription_data[metadata][company_id]': companyId,
     })
-
     const sessionRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${stripeKey}`, 'Content-Type': 'application/x-www-form-urlencoded' },
       body: params,
     })
     const session = await sessionRes.json()
-    if (!sessionRes.ok) throw new Error(session.error?.message || 'Failed to create checkout session')
-
-    return new Response(JSON.stringify({ url: session.url }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
-  } catch (err) {
-    return new Response(JSON.stringify({ error: err.message }), { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+    if (!sessionRes.ok) throw new HttpError(400, session.error?.message || 'Failed to create checkout session')
+    return json({ url: session.url })
+  } catch (e) {
+    return errorResponse(e)
   }
 })

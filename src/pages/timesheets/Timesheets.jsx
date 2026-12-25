@@ -3,12 +3,16 @@ import { useAuth } from '../../context/AuthContext'
 import { supabase } from '../../lib/supabase'
 import { withLoadTimeout } from '../../lib/withLoadTimeout'
 import { atLeast } from '../../config/roles'
+import { usePermission } from '../../hooks/usePermission'
+import { BUCKETS, SignedImage } from '../../lib/storageFiles'
 import { scopeToOwnEmployee } from '../../lib/scoping'
 import Icon from '../../components/ui/Icon'
 import { exportTimesheetPDF } from '../../lib/pdfExport'
 import { emailTimesheetApproved, emailTimesheetRejected, emailPTOApproved, emailPTODenied } from '../../lib/email'
 import { exportToSheets } from '../../lib/googleSheets'
+import { readableError } from '../../lib/dbErrors'
 import { useToast } from '../../components/ui/Toast'
+import { EmployeeCombobox, SiteCombobox } from '../../components/ui/Combobox'
 
 const STATUS_STYLES = {
   pending:  { bg:'rgba(232,148,58,0.15)',  color:'#e8943a', label:'Pending' },
@@ -27,6 +31,10 @@ function fmtDate(d) {
 function fmtHours(h) {
   if (h == null) return '—'
   return `${Number(h).toFixed(2)}h`
+}
+
+function localDateKey(d) {
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
 }
 
 function getCurrentPayPeriod() {
@@ -57,13 +65,16 @@ export default function Timesheets() {
   const [dateTo, setDateTo]             = useState('')
   const [view, setView]                 = useState('list')
   const [closingPeriod, setClosingPeriod] = useState(false)
-  const [noShowing, setNoShowing]         = useState(false)
   const [periodMsg, setPeriodMsg]         = useState(null)
   const [manualOpen, setManualOpen]       = useState(false)
   const payPeriod = getCurrentPayPeriod()
 
   const canReview = atLeast(profile?.role, 'sergeant')
-  const canExport = atLeast(profile?.role, 'lieutenant')
+  // Payroll exports and closing a pay period are payroll changes: payroll.edit.
+  // payroll.view alone only lets someone see the Tax Forms summary.
+  const canViewPayroll = usePermission('payroll.view')
+  const canEditPayroll = usePermission('payroll.edit')
+  const canExport = canEditPayroll
   const isOfficer = profile?.role === 'officer'
 
   useEffect(() => { loadAll() }, [profile])
@@ -133,40 +144,22 @@ export default function Timesheets() {
     return d >= payPeriod.start && d <= payPeriod.end
   })
   const periodHours = periodSheets.filter(t=>t.status==='approved').reduce((a,t)=>a+(Number(t.total_hours)||0),0)
-  const periodClosed = periodSheets.length > 0 && periodSheets.every(t => t.status === 'closed' || t.status === 'approved')
+  // Closing a period stamps period_closed_at on its approved timesheets (status
+  // stays 'approved'; the status column has no 'closed' value).
+  const closableCount = periodSheets.filter(t => t.status === 'approved' && !t.period_closed_at).length
 
   async function closePeriod() {
     setClosingPeriod(true); setPeriodMsg(null)
-    const ids = periodSheets.filter(t=>t.status==='approved').map(t=>t.id)
-    if (ids.length === 0) { setClosingPeriod(false); setPeriodMsg({ ok:false, text:'No approved timesheets to close.' }); return }
+    if (closableCount === 0) { setClosingPeriod(false); setPeriodMsg({ ok:false, text:'No approved timesheets to close.' }); return }
     try {
-      await Promise.all(ids.map(id => supabase.from('timesheet').update({ status:'closed' }).eq('id',id).eq('company_id',profile.company_id)))
-      setPeriodMsg({ ok:true, text:`${ids.length} timesheets closed.` }); loadAll()
+      const { data, error } = await supabase.rpc('close_pay_period', { p_start: localDateKey(payPeriod.start), p_end: localDateKey(payPeriod.end) })
+      if (error) throw error
+      setPeriodMsg({ ok:true, text:`${data ?? 0} timesheets closed.` }); loadAll()
       setTimeout(()=>setPeriodMsg(null), 3000)
     } catch(e) {
-      setPeriodMsg({ ok:false, text:'Failed to close period.' })
+      setPeriodMsg({ ok:false, text: readableError(e, { fallback: 'Failed to close period.' }) })
     } finally {
       setClosingPeriod(false)
-    }
-  }
-
-  async function noShowAll() {
-    setNoShowing(true); setPeriodMsg(null)
-    const presentEmpIds = new Set(periodSheets.map(t=>t.employee_id))
-    const absent = employees.filter(e => !presentEmpIds.has(e.id))
-    if (absent.length === 0) { setNoShowing(false); setPeriodMsg({ ok:false, text:'All employees have timesheets this period.' }); return }
-    const periodStart = payPeriod.start.toISOString().split('T')[0]
-    try {
-      await Promise.all(absent.map(e => supabase.from('timesheet').insert({
-        company_id: profile.company_id, employee_id: e.id,
-        date: periodStart, status: 'no_show', notes: 'Auto-marked no show for pay period close'
-      })))
-      setPeriodMsg({ ok:true, text:`${absent.length} employees marked no show.` }); loadAll()
-      setTimeout(()=>setPeriodMsg(null), 3000)
-    } catch(e) {
-      setPeriodMsg({ ok:false, text:'Failed to mark no shows.' })
-    } finally {
-      setNoShowing(false)
     }
   }
 
@@ -183,7 +176,7 @@ export default function Timesheets() {
         </div>
         <div style={{display:'flex',gap:'8px',flexWrap:'wrap'}}>
           <div style={{display:'flex',gap:'2px',background:'var(--bg-card)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-sm)',padding:'3px'}}>
-            {[['list','List'],['summary','Summary'],['pto','PTO'],['taxforms','Tax Forms']].map(([v,l])=>(
+            {[['list','List'],['summary','Summary'],['pto','PTO'],...(canViewPayroll?[['taxforms','Tax Forms']]:[])].map(([v,l])=>(
               <button key={v} onClick={()=>setView(v)} style={{padding:'0 12px',height:'32px',border:'none',borderRadius:'4px',background:view===v?'var(--accent-bg)':'transparent',color:view===v?'var(--accent)':'var(--text-muted)',cursor:'pointer',fontSize:'11px',fontFamily:'var(--font-condensed)',fontWeight:600}}>{l}</button>
             ))}
           </div>
@@ -204,14 +197,10 @@ export default function Timesheets() {
         {periodMsg && <div style={{fontSize:'12px',padding:'6px 12px',borderRadius:'var(--radius-sm)',background:periodMsg.ok?'var(--color-success-bg)':'var(--color-danger-bg)',color:periodMsg.ok?'var(--color-success)':'var(--color-danger)',border:`1px solid ${periodMsg.ok?'rgba(58,170,106,0.3)':'rgba(192,57,43,0.3)'}`}}>{periodMsg.text}</div>}
         {canReview && (
           <div style={{display:'flex',gap:'8px',flexWrap:'wrap'}}>
-            <button onClick={closePeriod} disabled={closingPeriod||periodSheets.filter(t=>t.status==='approved').length===0}
+            {canEditPayroll && <button onClick={closePeriod} disabled={closingPeriod||closableCount===0}
               style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent-bg)',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-sm)',color:'var(--accent)',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,letterSpacing:'1px',cursor:'pointer',padding:'0 14px',height:'36px',opacity:periodSheets.filter(t=>t.status==='approved').length===0?0.5:1}}>
               <Icon name="check-circle" size={13}/>{closingPeriod?'CLOSING...':'CLOSE PERIOD'}
-            </button>
-            <button onClick={noShowAll} disabled={noShowing||!periodClosed}
-              style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--color-warning-bg)',border:'1px solid rgba(232,148,58,0.3)',borderRadius:'var(--radius-sm)',color:'var(--color-warning)',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,letterSpacing:'1px',cursor:'pointer',padding:'0 14px',height:'36px',opacity:!periodClosed?0.5:1}}>
-              <Icon name="alert-circle" size={13}/>{noShowing?'MARKING...':'NO SHOW ALL'}
-            </button>
+            </button>}
           </div>
         )}
       </div>
@@ -230,14 +219,8 @@ export default function Timesheets() {
           <option value="all">All Status</option>
           {Object.entries(STATUS_STYLES).map(([k,v])=><option key={k} value={k}>{v.label}</option>)}
         </select>
-        {!isOfficer&&<select value={filterEmp} onChange={e=>setFilterEmp(e.target.value)} style={selStyle}>
-          <option value="all">All Employees</option>
-          {employees.map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-        </select>}
-        <select value={filterSite} onChange={e=>setFilterSite(e.target.value)} style={selStyle}>
-          <option value="all">All Sites</option>
-          {sites.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}
-        </select>
+        {!isOfficer&&<EmployeeCombobox employees={employees} value={filterEmp==='all'?'':filterEmp} onChange={v=>setFilterEmp(v||'all')} placeholder="All employees" aria-label="Filter by employee" style={{minWidth:'200px'}}/>}
+        <SiteCombobox sites={sites} value={filterSite==='all'?'':filterSite} onChange={v=>setFilterSite(v||'all')} placeholder="All sites" aria-label="Filter by site" style={{minWidth:'200px'}}/>
         <input type="date" value={dateFrom} onChange={e=>setDateFrom(e.target.value)} style={selStyle} title="From"/>
         <input type="date" value={dateTo} onChange={e=>setDateTo(e.target.value)} style={selStyle} title="To"/>
         {(filterStatus!=='all'||filterEmp!=='all'||filterSite!=='all'||dateFrom||dateTo)&&<button onClick={()=>{setFilterStatus('all');setFilterEmp('all');setFilterSite('all');setDateFrom('');setDateTo('')}} style={{height:'40px',background:'transparent',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',color:'var(--text-muted)',cursor:'pointer',padding:'0 12px',fontSize:'12px',fontFamily:'var(--font-condensed)'}}>CLEAR</button>}
@@ -245,8 +228,8 @@ export default function Timesheets() {
 
       {loading ? (
         <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>{[...Array(5)].map((_,i)=><div key={i} style={{height:'64px',borderRadius:'10px'}} className="skeleton"/>)}</div>
-      ) : view==='taxforms' ? (
-        <TaxFormsPanel companyId={profile.company_id} employees={employees} sheets={sheets} />
+      ) : view==='taxforms' && canViewPayroll ? (
+        <TaxFormsPanel companyId={profile.company_id} employees={employees} sheets={sheets} canDownload={canEditPayroll} />
       ) : view==='pto' ? (
         <PTOPanel companyId={profile.company_id} profile={profile} employees={employees} canReview={canReview} />
       ) : view==='summary' ? (
@@ -409,8 +392,8 @@ function TimesheetDetail({ts,empName,siteName,canReview,onClose,onUpdated,profil
           </DSec>
           {(ts.clock_in_photo_url||ts.clock_out_photo_url)&&<DSec title="Verification Photos">
             <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'8px'}}>
-              {ts.clock_in_photo_url&&<div><div style={{fontSize:'10px',color:'var(--text-muted)',marginBottom:'4px',textTransform:'uppercase',letterSpacing:'1px'}}>Clock In</div><img src={ts.clock_in_photo_url} alt="" onClick={()=>setPhotoView('in')} style={{width:'100%',aspectRatio:'1',objectFit:'cover',borderRadius:'var(--radius-md)',cursor:'pointer',border:'1px solid var(--border-subtle)'}}/></div>}
-              {ts.clock_out_photo_url&&<div><div style={{fontSize:'10px',color:'var(--text-muted)',marginBottom:'4px',textTransform:'uppercase',letterSpacing:'1px'}}>Clock Out</div><img src={ts.clock_out_photo_url} alt="" onClick={()=>setPhotoView('out')} style={{width:'100%',aspectRatio:'1',objectFit:'cover',borderRadius:'var(--radius-md)',cursor:'pointer',border:'1px solid var(--border-subtle)'}}/></div>}
+              {ts.clock_in_photo_url&&<div><div style={{fontSize:'10px',color:'var(--text-muted)',marginBottom:'4px',textTransform:'uppercase',letterSpacing:'1px'}}>Clock In</div><SignedImage bucket={BUCKETS.TIMESHEET_PHOTOS} path={ts.clock_in_photo_url} alt="Clock-in photo" onClick={()=>setPhotoView('in')} style={{width:'100%',aspectRatio:'1',objectFit:'cover',borderRadius:'var(--radius-md)',cursor:'pointer',border:'1px solid var(--border-subtle)'}}/></div>}
+              {ts.clock_out_photo_url&&<div><div style={{fontSize:'10px',color:'var(--text-muted)',marginBottom:'4px',textTransform:'uppercase',letterSpacing:'1px'}}>Clock Out</div><SignedImage bucket={BUCKETS.TIMESHEET_PHOTOS} path={ts.clock_out_photo_url} alt="Clock-out photo" onClick={()=>setPhotoView('out')} style={{width:'100%',aspectRatio:'1',objectFit:'cover',borderRadius:'var(--radius-md)',cursor:'pointer',border:'1px solid var(--border-subtle)'}}/></div>}
             </div>
           </DSec>}
           {(ts.clock_in_location?.lat||ts.clock_out_location?.lat)&&<DSec title="GPS Location">
@@ -436,7 +419,7 @@ function TimesheetDetail({ts,empName,siteName,canReview,onClose,onUpdated,profil
         )}
       </div>
       {photoView&&<div onClick={()=>setPhotoView(null)} style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.9)',zIndex:300,display:'flex',alignItems:'center',justifyContent:'center'}}>
-        <img src={photoView==='in'?ts.clock_in_photo_url:ts.clock_out_photo_url} alt="" style={{maxWidth:'90vw',maxHeight:'90vh',objectFit:'contain',borderRadius:'var(--radius-md)'}}/>
+        <SignedImage bucket={BUCKETS.TIMESHEET_PHOTOS} path={photoView==='in'?ts.clock_in_photo_url:ts.clock_out_photo_url} alt="Verification photo" style={{maxWidth:'90vw',maxHeight:'90vh',objectFit:'contain',borderRadius:'var(--radius-md)'}}/>
         <button onClick={()=>setPhotoView(null)} style={{position:'absolute',top:'20px',right:'20px',background:'rgba(255,255,255,0.1)',border:'none',color:'white',cursor:'pointer',borderRadius:'50%',width:'44px',height:'44px',display:'flex',alignItems:'center',justifyContent:'center'}}><Icon name="x" size={20}/></button>
       </div>}
     </>
@@ -700,7 +683,7 @@ function PTOCalendar({ requests, empMap }) {
 }
 // ── Tax Forms Panel ───────────────────────────────────────────────────────────
 
-function TaxFormsPanel({ companyId, employees, sheets }) {
+function TaxFormsPanel({ companyId, employees, sheets, canDownload }) {
   const [positions, setPositions] = useState({}) // empId → { pay_rate, pay_type }
   const [year, setYear] = useState(new Date().getFullYear())
   useEffect(() => {
@@ -780,10 +763,10 @@ h1{font-size:20px;font-weight:900;color:#0d1f35;margin-bottom:4px}
                 <td style={{padding:'12px 14px',fontSize:'12px',color:'var(--text-secondary)'}}>{emp.employment_type==='1099'?'1099 (Contractor)':'W-2 (Employee)'}</td>
                 <td style={{padding:'12px 14px',fontSize:'13px',color:'var(--accent)',fontFamily:'var(--font-condensed)',fontWeight:700}}>{emp.totalHours}h</td>
                 <td style={{padding:'12px 14px'}}>
-                  <div style={{display:'flex',gap:'6px'}}>
+                  {canDownload ? <div style={{display:'flex',gap:'6px'}}>
                     <button style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--color-info-bg)',color:'var(--color-info)',border:'1px solid rgba(91,159,224,0.3)',borderRadius:'var(--radius-sm)',padding:'0 12px',height:'32px',fontFamily:'var(--font-condensed)',fontSize:'11px',fontWeight:700,cursor:'pointer'}} onClick={()=>generatePDF(emp,'W2')}>W-2</button>
                     {emp.employment_type==='1099'&&<button style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--color-warning-bg)',color:'var(--color-warning)',border:'1px solid rgba(232,148,58,0.3)',borderRadius:'var(--radius-sm)',padding:'0 12px',height:'32px',fontFamily:'var(--font-condensed)',fontSize:'11px',fontWeight:700,cursor:'pointer'}} onClick={()=>generatePDF(emp,'1099')}>1099</button>}
-                  </div>
+                  </div> : <span style={{fontSize:'12px',color:'var(--text-muted)'}} title="Downloading tax forms needs the Edit and export payroll permission.">View only</span>}
                 </td>
               </tr>
             ))}
@@ -868,17 +851,11 @@ function ManualEntryModal({ employees, sites, companyId, profile, empName, onClo
         <div style={{flex:1,overflowY:'auto',padding:'20px',display:'flex',flexDirection:'column',gap:'14px'}}>
           <div>
             <div style={lbl}>Employee *</div>
-            <select style={{...inp,cursor:'pointer'}} value={form.employee_id} onChange={e=>set('employee_id',e.target.value)} onFocus={inputF} onBlur={inputB}>
-              <option value="">Select employee...</option>
-              {employees.map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-            </select>
+            <EmployeeCombobox employees={employees} value={form.employee_id} onChange={v=>set('employee_id',v)} placeholder="Select employee..." aria-label="Employee"/>
           </div>
           <div>
             <div style={lbl}>Site *</div>
-            <select style={{...inp,cursor:'pointer'}} value={form.site_id} onChange={e=>set('site_id',e.target.value)} onFocus={inputF} onBlur={inputB}>
-              <option value="">Select site...</option>
-              {sites.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
+            <SiteCombobox sites={sites} value={form.site_id} onChange={v=>set('site_id',v)} placeholder="Select site..." aria-label="Site"/>
           </div>
           <div>
             <div style={lbl}>Date *</div>

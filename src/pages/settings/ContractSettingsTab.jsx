@@ -2,9 +2,11 @@ import { useState, useEffect, useMemo } from 'react'
 import { useAuth } from '../../context/AuthContext'
 import { supabase } from '../../lib/supabase'
 import { CONTRACT_ROLES } from '../../config/roles'
+import { usePermission } from '../../hooks/usePermission'
 import { dbErrorMessage } from '../../lib/dbErrors'
 import { dollarsToCents, centsToDollars, percentToBps, bpsToPercent, decimalString, wholeNumber } from '../../lib/moneyInput'
 import Icon from '../../components/ui/Icon'
+import { ClientContracts } from '../clients/ClientManagement'
 import { useToast } from '../../components/ui/Toast'
 
 // Per-jurisdiction contract settings (company_contract_setting) and sales tax
@@ -127,7 +129,8 @@ export default function ContractSettingsTab() {
   const { profile, effectiveRole: role } = useAuth()   // View As aware
   const toast = useToast()
   const companyId = profile?.company_id
-  const canEdit = CONTRACT_ROLES.includes(role)
+  const canManageRates = usePermission('rates.manage')
+  const canEdit = CONTRACT_ROLES.includes(role) && canManageRates
 
   const [loading,  setLoading]  = useState(true)
   const [settings, setSettings] = useState([])
@@ -383,8 +386,43 @@ export default function ContractSettingsTab() {
         </>
       )}
 
+      <ClientContractFilesSection companyId={companyId} role={role} />
+
       {confirming && <ConfirmRateDialog rate={confirming} saving={saving} onCancel={() => setConfirming(null)} onConfirm={() => confirmRate(confirming)} />}
     </>
+  )
+}
+
+// Upload and open client contract files (bucket client-contracts, path
+// {company}/{client}/{uuid}-{name}, opened through signed links).
+// contracts.view: see and open files. contracts.edit (plus a contract role): upload.
+function ClientContractFilesSection({ companyId, role }) {
+  const canViewContracts = usePermission('contracts.view')
+  const canEditContracts = usePermission('contracts.edit')
+  const canUpload = CONTRACT_ROLES.includes(role) && canEditContracts
+  const [clients, setClients] = useState([])
+  const [clientId, setClientId] = useState('')
+  useEffect(() => {
+    if (!companyId) return
+    supabase.from('client').select('id,name').eq('company_id', companyId).order('name')
+      .then(({ data }) => setClients(data || []))
+  }, [companyId])
+  if (!canViewContracts) return null
+  const client = clients.find(c => c.id === clientId) || null
+  return (
+    <div style={{ ...s.card, marginTop:'16px' }}>
+      <div style={s.cardTitle}>Client contract files</div>
+      <div style={{ maxWidth:'360px', marginBottom:'12px' }}>
+        <div style={s.lbl}>Client</div>
+        <select style={{ ...s.inp, cursor:'pointer' }} value={clientId} onChange={e => setClientId(e.target.value)}>
+          <option value="">Choose a client...</option>
+          {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+      </div>
+      {client
+        ? <ClientContracts key={client.id} client={client} companyId={companyId} role={role} canEdit={canUpload} filesOnly />
+        : <div style={{ fontSize:'13px', color:'var(--text-muted)' }}>Choose a client to see and upload its contract files.</div>}
+    </div>
   )
 }
 

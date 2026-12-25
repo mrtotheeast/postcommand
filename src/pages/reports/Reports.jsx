@@ -1,10 +1,12 @@
 import { useState, useEffect, useMemo } from 'react'
 import { useAuth } from '../../context/AuthContext'
+import { usePermission } from '../../hooks/usePermission'
 import { supabase } from '../../lib/supabase'
 import { withLoadTimeout } from '../../lib/withLoadTimeout'
 import Icon from '../../components/ui/Icon'
 import { exportReportPDF } from '../../lib/pdfExport'
 import { exportToSheets } from '../../lib/googleSheets'
+import { EmployeeCombobox, SiteCombobox } from '../../components/ui/Combobox'
 
 const PERIODS = [
   { id:'7d',  label:'Last 7 Days' },
@@ -74,6 +76,7 @@ function MiniDonut({ pct, color, size = 60 }) {
 
 export default function Reports() {
   const { profile } = useAuth()
+  const canSeeInvoices = usePermission('invoices.view')   // Financial tab is built from invoices
   const isMobile = window.innerWidth < 640
   const [period, setPeriod]       = useState('30d')
   const [data, setData]           = useState(null)
@@ -232,7 +235,7 @@ export default function Reports() {
 
       <div style={s.toolbar}>
         <div style={{ display:'flex', gap:'2px', background:'var(--bg-card)', border:'1px solid var(--border-subtle)', borderRadius:'var(--radius-sm)', padding:'3px', flexWrap:'wrap' }}>
-          {[['ops','Operations'],['financial','Financial'],['performance','Performance'],['ai','AI Summary'],['automation','Automation'],['site','Site Reports'],['audit','Audit Report']].map(([v,l]) => (
+          {[['ops','Operations'],...(canSeeInvoices ? [['financial','Financial']] : []),['performance','Performance'],['ai','AI Summary'],['automation','Automation'],['site','Site Reports'],['audit','Audit Report']].map(([v,l]) => (
             <button key={v} onClick={() => setMainSection(v)} style={{ padding:'0 14px', height:'34px', border:'none', borderRadius:'4px', background:mainSection===v?'var(--accent-bg)':'transparent', color:mainSection===v?'var(--accent)':'var(--text-muted)', cursor:'pointer', fontSize:'11px', fontFamily:'var(--font-condensed)', fontWeight:mainSection===v?700:400, letterSpacing:'1px' }}>{l.toUpperCase()}</button>
           ))}
         </div>
@@ -251,7 +254,7 @@ export default function Reports() {
         ] : []} title={`Ops Report ${periodLabel}`} type="Operations" />
       </div>
 
-      {mainSection === 'financial'   && <FinancialTab companyId={profile?.company_id} period={period} />}
+      {mainSection === 'financial' && canSeeInvoices && <FinancialTab companyId={profile?.company_id} period={period} />}
       {mainSection === 'performance' && <PerformanceTab companyId={profile?.company_id} period={period} />}
       {mainSection === 'ai'          && <AIReportTab companyId={profile?.company_id} computed={computed} period={period} periodLabel={periodLabel} />}
       {mainSection === 'automation'  && <ReportAutomationTab companyId={profile?.company_id} />}
@@ -902,10 +905,7 @@ function SiteReportsTab({ companyId }) {
       <div style={{ display:'flex', gap:'10px', marginBottom:'16px', flexWrap:'wrap', alignItems:'flex-end' }}>
         <div>
           <div style={{ fontSize:'10px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'5px' }}>Site</div>
-          <select style={s.sel} value={selectedSite} onChange={e=>setSelectedSite(e.target.value)}>
-            <option value="">Select a site...</option>
-            {sites.map(site=><option key={site.id} value={site.id}>{site.name}</option>)}
-          </select>
+          <SiteCombobox sites={sites} value={selectedSite} onChange={v=>setSelectedSite(v)} placeholder="Select a site..." aria-label="Site"/>
         </div>
         <div>
           <div style={{ fontSize:'10px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'5px' }}>Period</div>
@@ -1046,10 +1046,7 @@ Generate a compliance audit report as JSON:
           <div><div style={{ fontSize:'10px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'4px' }}>From</div><input type="date" style={selStyle} value={dateFrom} onChange={e=>setDateFrom(e.target.value)}/></div>
           <div><div style={{ fontSize:'10px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'4px' }}>To</div><input type="date" style={selStyle} value={dateTo} onChange={e=>setDateTo(e.target.value)}/></div>
           <div><div style={{ fontSize:'10px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'4px' }}>Employee</div>
-            <select style={selStyle} value={filterEmployee} onChange={e=>setFilterEmployee(e.target.value)}>
-              <option value="">All Employees</option>
-              {employees.map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-            </select>
+            <EmployeeCombobox employees={employees} value={filterEmployee} onChange={v=>setFilterEmployee(v)} placeholder="All employees" aria-label="Filter by employee" style={{minWidth:'200px'}}/>
           </div>
         </div>
         <div style={{ marginBottom:'14px' }}>

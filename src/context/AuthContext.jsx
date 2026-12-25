@@ -142,18 +142,18 @@ export function AuthProvider({ children }) {
         if (!profile.first_name && user?.email) {
           const { data: emp } = await withTimeout(
             supabase.from('employee')
-              .select('first_name, last_name, company_id, role')
+              .select('first_name, last_name, company_id')
               .eq('email', user.email)
               .maybeSingle(),
             'employee name-backfill SELECT'
           )
           if (emp?.first_name) {
+            // Name and company only. Roles change through set_user_role, never at login.
             withTimeout(
               supabase.from('user_profile').update({
                 first_name: emp.first_name,
                 last_name:  emp.last_name  || profile.last_name,
                 company_id: emp.company_id || profile.company_id,
-                role:       emp.role       || profile.role,
               }).eq('id', userId),
               'user_profile name-backfill UPDATE'
             ).catch(() => {})
@@ -328,7 +328,8 @@ export function AuthProvider({ children }) {
             first_name: meta?.first_name || '',
             last_name:  meta?.last_name  || '',
             company_id: meta?.company_id || null,
-            role:       meta?.role       || 'officer',
+            // Never take a role from user_metadata: the signing-up user controls it.
+            role:       'officer',
           }
           try {
             await withTimeout(
@@ -340,22 +341,6 @@ export function AuthProvider({ children }) {
           }
           profile = fresh
         }
-      }
-
-      // Last-resort guard: platform owner must always load as super_admin.
-      // Fires when the RLS circular-dependency causes user_profile to return no rows,
-      // pushing loadProfile into the fallback which assigns role 'officer'.
-      if (profile && user?.email === 'justin.ashe@nationwidepolice.com' && profile.role !== 'super_admin') {
-        console.log('[Auth] GUARD: correcting role to super_admin for platform owner')
-        profile = { ...profile, role: 'super_admin', company_id: profile.company_id || NPS_COMPANY_ID }
-        ;(async () => {
-          try {
-            await supabase.from('user_profile')
-              .upsert({ id: userId, role: 'super_admin', company_id: NPS_COMPANY_ID }, { onConflict: 'id' })
-          } catch (e) {
-            console.warn('[Auth] profile upsert failed:', e?.message)
-          }
-        })()
       }
 
       // Merge custom ranks into ROLE_LEVELS so atLeast() and all level-based
@@ -400,7 +385,8 @@ export function AuthProvider({ children }) {
     // A used or expired magic link lands with an error in the URL (hash or query).
     // Send the user to /login with a friendly message instead of the raw error.
     const urlParams = new URLSearchParams(`${window.location.search.slice(1)}&${window.location.hash.replace(/^#/, '')}`)
-    if (urlParams.get('error_code') === 'otp_expired') {
+    // /reset-password shows its own message for an expired recovery link.
+    if (urlParams.get('error_code') === 'otp_expired' && window.location.pathname !== '/reset-password') {
       sessionStorage.setItem('pc-login-notice', 'That link has already been used or has expired. Sign in below or ask your administrator to send a new invite.')
       window.location.replace('/login')
       return
@@ -560,10 +546,39 @@ export function AuthProvider({ children }) {
     setInviteClaim(null)
   }
 
+  // employee_access_state(): 'full', 'limited' (e.g. suspended or archived: view-only
+  // My Record and Training) or 'none' (signed out with a notice). Not checked for
+  // client logins. If the call fails the app stays usable; RLS still enforces access.
+  const [access, setAccess] = useState(null)   // { userId, state }
+  const accessUserId = user?.id || null
+  const accessRole = profile?.role || null
+  useEffect(() => {
+    if (!accessUserId || !accessRole || accessRole === 'client') return
+    let cancelled = false
+    const timeout = new Promise(resolve => setTimeout(() => resolve({ data: null, error: { message: 'timed out' } }), 4000))
+    Promise.race([supabase.rpc('employee_access_state'), timeout])
+      .then(({ data, error }) => {
+        if (cancelled) return
+        if (error) { console.warn('[Auth] employee_access_state failed:', error.message); setAccess({ userId: accessUserId, state: 'full' }); return }
+        if (data === 'none') {
+          sessionStorage.setItem('pc-login-notice', 'Your account does not have access to this app. Contact your supervisor if you think this is a mistake.')
+          setAccess({ userId: accessUserId, state: 'none' })
+          signOut()
+          return
+        }
+        setAccess({ userId: accessUserId, state: data === 'limited' ? 'limited' : 'full' })
+      })
+    return () => { cancelled = true }
+    // signOut is recreated every render; listing it would re-run the RPC on each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accessUserId, accessRole])
+  const accessState = accessRole === 'client' ? 'full' : (access?.userId === accessUserId ? access.state : null)
+
   return (
     <AuthContext.Provider value={{
       user, profile, loading, profileConfirmed,
       signIn, signOut,
+      accessState,
       role: profile?.role,
       effectiveRole,
       isPlatformAdmin,

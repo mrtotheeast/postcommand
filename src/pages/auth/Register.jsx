@@ -174,18 +174,16 @@ export default function Register() {
       if (planId === 'enterprise') {
         await Promise.allSettled([
           supabase.functions.invoke('send-email', {
+            // The recipient is the platform address in the function's PLATFORM_ALERT_EMAIL env var.
             body: {
               type: 'enterprise_signup_alert',
-              to:   'justin.ashe@nationwidepolice.com',
               data: {
-                company_id:   '9af02c98-04f3-4dbd-9f7e-07e7f9bbdc6c',
-                companyName:  'PostCommand',
                 signupCompany: form.companyName,
                 adminEmail:   form.email,
                 adminName:    form.fullName,
-                phone:        form.phone || '—',
-                state:        form.state || '—',
-                officerCount: form.officerCount || '—',
+                phone:        form.phone || 'Not given',
+                state:        form.state || 'Not given',
+                officerCount: form.officerCount || 'Not given',
                 wantsPayroll: wantsPayroll ? 'Yes' : 'No',
               },
             },
@@ -193,9 +191,8 @@ export default function Register() {
           supabase.functions.invoke('send-email', {
             body: {
               type: 'enterprise_welcome',
-              to:   form.email,
+              to:   form.email,   // must match the signed-in user's email
               data: {
-                company_id:  company.id,
                 companyName: form.companyName,
                 firstName:   firstName,
               },

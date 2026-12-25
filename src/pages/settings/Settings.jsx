@@ -7,10 +7,12 @@ import { withLoadTimeout } from '../../lib/withLoadTimeout'
 import { ROLE_LABELS, ROLE_LEVELS, atLeast, ROLE_TITLES, ROLE_STYLE_LABELS, DEFAULT_CUSTOM_RANKS, MAX_CUSTOM_RANK_LEVEL, roleDisplayLabel } from '../../config/roles'
 import Icon from '../../components/ui/Icon'
 import { useToast } from '../../components/ui/Toast'
+import { usePermission } from '../../hooks/usePermission'
 import CompanySettings from './CompanySettings'
 import { isNative } from '../../lib/platform'
 import { invokeBilling } from '../../lib/billing'
 import ContractSettingsTab from './ContractSettingsTab'
+import { EmployeeCombobox } from '../../components/ui/Combobox'
 
 // ── Shared primitives ─────────────────────────────────────────────────────────
 
@@ -892,7 +894,7 @@ function SecurityTab({ profile, companyId }) {
 
   async function sendReset() {
     setResetSent(false); setResetErr(null)
-    const { error } = await supabase.auth.resetPasswordForEmail(profile.email, { redirectTo:`${window.location.origin}/login` })
+    const { error } = await supabase.auth.resetPasswordForEmail(profile.email, { redirectTo:`${window.location.origin}/reset-password` })
     if (error) setResetErr(error.message)
     else setResetSent(true)
   }
@@ -1071,6 +1073,7 @@ function AITab({ companyId }) {
 // ── Positions Section ─────────────────────────────────────────────────────────
 
 function PositionsSection({ companyId }) {
+  const canRates = usePermission('rates.manage')   // pay type / pay rate fields
   const [positions, setPositions] = useState([])
   const [loading,   setLoading]   = useState(true)
   const [form,      setForm]      = useState({ title:'', department:'', pay_type:'hourly', pay_rate:'', description:'' })
@@ -1081,8 +1084,10 @@ function PositionsSection({ companyId }) {
   async function save() {
     if (!form.title.trim()) return
     setSaving(true)
-    if (editId) await supabase.from('position').update({...form,pay_rate:Number(form.pay_rate)||null}).eq('id',editId)
-    else await supabase.from('position').insert({company_id:companyId,...form,pay_rate:Number(form.pay_rate)||null})
+    const { pay_type, pay_rate, ...rest } = form
+    const payload = canRates ? { ...rest, pay_type, pay_rate:Number(pay_rate)||null } : rest
+    if (editId) await supabase.from('position').update(payload).eq('id',editId)
+    else await supabase.from('position').insert({company_id:companyId,...payload})
     setSaving(false); setForm({title:'',department:'',pay_type:'hourly',pay_rate:'',description:''}); setEditId(null); load()
   }
   async function del(id) { if (!window.confirm('Delete this position?')) return; await supabase.from('position').delete().eq('id',id); load() }
@@ -1096,8 +1101,8 @@ function PositionsSection({ companyId }) {
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px',marginBottom:'10px'}}>
             <div><div style={s.lbl}>Job Title *</div><Inp value={form.title} onChange={e=>setForm(p=>({...p,title:e.target.value}))} placeholder="Security Officer"/></div>
             <div><div style={s.lbl}>Department</div><Inp value={form.department} onChange={e=>setForm(p=>({...p,department:e.target.value}))} placeholder="Operations"/></div>
-            <div><div style={s.lbl}>Pay Type</div><select style={{...s.inp,cursor:'pointer'}} value={form.pay_type} onChange={e=>setForm(p=>({...p,pay_type:e.target.value}))} onFocus={foc} onBlur={blr}><option value="hourly">Hourly</option><option value="salary">Salary</option></select></div>
-            <div><div style={s.lbl}>Pay Rate ($/hr or $/yr)</div><Inp value={form.pay_rate} onChange={e=>setForm(p=>({...p,pay_rate:e.target.value}))} type="number" placeholder="0"/></div>
+            {canRates && <><div><div style={s.lbl}>Pay Type</div><select style={{...s.inp,cursor:'pointer'}} value={form.pay_type} onChange={e=>setForm(p=>({...p,pay_type:e.target.value}))} onFocus={foc} onBlur={blr}><option value="hourly">Hourly</option><option value="salary">Salary</option></select></div>
+            <div><div style={s.lbl}>Pay Rate ($/hr or $/yr)</div><Inp value={form.pay_rate} onChange={e=>setForm(p=>({...p,pay_rate:e.target.value}))} type="number" placeholder="0"/></div></>}
             <div style={{gridColumn:'1/-1'}}><div style={s.lbl}>Description</div><Inp value={form.description} onChange={e=>setForm(p=>({...p,description:e.target.value}))} placeholder="Role responsibilities..."/></div>
           </div>
           <div style={{display:'flex',gap:'8px',marginBottom:'16px'}}>
@@ -1110,7 +1115,7 @@ function PositionsSection({ companyId }) {
                 <div key={p.id} style={{display:'flex',alignItems:'center',gap:'12px',padding:'10px 0',borderBottom:i<positions.length-1?'1px solid var(--border)':'none'}}>
                   <div style={{flex:1}}>
                     <div style={{fontSize:'13px',fontWeight:600,color:'var(--text-primary)'}}>{p.title}</div>
-                    <div style={{fontSize:'11px',color:'var(--text-muted)'}}>{p.department&&`${p.department} · `}{p.pay_type} {p.pay_rate?`· $${p.pay_rate}/${p.pay_type==='hourly'?'hr':'yr'}`:''}</div>
+                    <div style={{fontSize:'11px',color:'var(--text-muted)'}}>{p.department&&`${p.department} · `}{canRates && <>{p.pay_type} {p.pay_rate?`· $${p.pay_rate}/${p.pay_type==='hourly'?'hr':'yr'}`:''}</>}</div>
                   </div>
                   <button style={{background:'transparent',border:'none',color:'var(--text-muted)',cursor:'pointer',padding:'4px',display:'flex'}} onClick={()=>startEdit(p)}><Icon name="edit-2" size={14}/></button>
                   <button style={{background:'transparent',border:'none',color:'var(--color-danger)',cursor:'pointer',padding:'4px',display:'flex'}} onClick={()=>del(p.id)}><Icon name="trash-2" size={14}/></button>
@@ -1427,8 +1432,6 @@ function SupervisorAssignmentTab({ companyId }) {
   }
 
   const sup = employees.find(e=>e.id===selectedSup)
-  const foc = e=>{e.target.style.borderColor='var(--border-focus)'}
-  const blr = e=>{e.target.style.borderColor='var(--border)'}
 
   if (loading) return <div style={{...s.card,color:'var(--text-muted)',fontSize:'12px'}}>Loading...</div>
 
@@ -1442,10 +1445,7 @@ function SupervisorAssignmentTab({ companyId }) {
         {msg && <Toast msg={msg.text} type={msg.type}/>}
         <div style={{marginBottom:'16px'}}>
           <div style={s.lbl}>Select Supervisor</div>
-          <select style={{...s.inp,cursor:'pointer'}} value={selectedSup} onChange={e=>setSelectedSup(e.target.value)} onFocus={foc} onBlur={blr}>
-            <option value="">Choose a supervisor...</option>
-            {supervisors.map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name} ({ROLE_LABELS[e.role]||e.role})</option>)}
-          </select>
+          <EmployeeCombobox employees={supervisors} value={selectedSup} onChange={v=>setSelectedSup(v)} placeholder="Choose a supervisor..." aria-label="Supervisor"/>
         </div>
 
         {selectedSup && (

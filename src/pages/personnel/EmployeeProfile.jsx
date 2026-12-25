@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react'
 import { supabase } from '../../lib/supabase'
 import { sendEmployeeInvite } from '../../lib/invites'
-import { returnEmployeeToActive, REACTIVATE_FROM } from '../../lib/employeeStatus'
+import { returnEmployeeToActive, setUserRole, permissionForActivation, REACTIVATE_FROM } from '../../lib/employeeStatus'
+import { dbErrorMessage } from '../../lib/dbErrors'
 import { useAuth } from '../../context/AuthContext'
 import { ROLE_LABELS, buildRoleOptions, atLeast } from '../../config/roles'
 import { logChange, logFieldChanges } from '../../lib/changeLog'
@@ -9,6 +10,18 @@ import { loadEmployeeDetail, saveEmployeePrivate, saveEmployeeHr } from '../../l
 import { meetsLevel, PERMISSION_KEYS } from '../../config/roles'
 import Icon from '../../components/ui/Icon'
 import { useToast } from '../../components/ui/Toast'
+import { usePermission, usePermissions } from '../../hooks/usePermission'
+import { DOCUMENT_TYPES, MEDICAL_TYPE_HINT, documentTypeLabel, isMedicalType } from '../../config/documentTypes'
+import { BUCKETS, buildPath, uploadFile, SignedLink } from '../../lib/storageFiles'
+import UploadFormatNote from '../../components/ui/UploadFormatNote'
+import { assignTraining, loadQuizForEdit } from '../../lib/trainingData'
+import { FormField } from '../../components/ui/FormField'
+import { useFieldErrors } from '../../hooks/useFieldErrors'
+import { readableError } from '../../lib/dbErrors'
+import { requireText, requireEmail } from '../../lib/formErrors'
+import { CREDENTIAL_TYPES, CREDENTIAL_COLUMNS, emptyCredentialForm, withCredentialType, typeLabel, validateCredentialForm, credentialFromForm, credentialState, sortCredentials, credentialTitle, isFromHub, canRevoke, safeVerificationUrl, formatDay } from '../../lib/credentials'
+import { assignBlockReason } from '../../lib/trainingQuiz'
+import { assignmentStatusMeta } from '../../lib/trainingStatus'
 
 function friendlyError(err) {
   const msg = err?.message || ''
@@ -206,53 +219,64 @@ function PermissionsSection({ emp, viewerProfile, onRefresh }) {
 }
 
 // ── Credentials Tab ───────────────────────────────────────────────────────────
+// Reads and writes the `credential` table (single source of truth). Rows synced
+// from the NPS Hub are labelled and are managed there. Nothing is deleted:
+// staff revoke a credential (status 'revoked'); the table keeps every row.
 
-const CRED_TYPES = ['firearms','guard_card','cpr','first_aid','background_check','taser','pepper_spray','driver_license','other']
+const CRED_PILL = {
+  expired:  { label:'EXPIRED',       bg:'var(--color-danger-bg)',  color:'var(--color-danger)',  border:'rgba(192,57,43,0.3)' },
+  expiring: { label:'EXPIRING SOON', bg:'var(--color-warning-bg)', color:'var(--color-warning)', border:'rgba(232,148,58,0.3)' },
+  revoked:  { label:'REVOKED',       bg:'rgba(130,130,130,0.15)',  color:'var(--text-muted)',    border:'var(--border-subtle)' },
+  active:   { label:'ACTIVE',        bg:'var(--color-success-bg)', color:'var(--color-success)', border:'var(--border-subtle)' },
+}
 
 function CredentialsTab({emp, canEdit}) {
   const toast = useToast()
   const [creds, setCreds] = useState([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(null)
   const [showAdd, setShowAdd] = useState(false)
-  const [form, setForm] = useState({type:'guard_card',number:'',issued_date:'',expiry_date:'',issuing_authority:'',notes:''})
+  const [form, setForm] = useState(emptyCredentialForm)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState(null)
+  const [revoking, setRevoking] = useState(null)
+  const fe = useFieldErrors()
 
   useEffect(() => { load() }, [emp.id])
 
   async function load() {
-    setLoading(true)
-    const { data } = await supabase.from('employee_credential').select('*').eq('employee_id', emp.id).order('expiry_date', { ascending:true })
-    setCreds(data||[])
+    setLoading(true); setLoadError(null)
+    const { data, error } = await supabase.from('credential').select(CREDENTIAL_COLUMNS)
+      .eq('employee_id', emp.id).eq('company_id', emp.company_id)
+    if (error) setLoadError(friendlyError(error))
+    setCreds(sortCredentials(data || []))
     setLoading(false)
   }
 
   async function save() {
-    setSaving(true); setSaveError(null)
-    const { error } = await supabase.from('employee_credential').insert({ employee_id:emp.id, company_id:emp.company_id, ...form, issued_date:form.issued_date||null, expiry_date:form.expiry_date||null })
-    if (error) { setSaveError(friendlyError(error)); setSaving(false); return }
-    setSaving(false); setShowAdd(false); setForm({type:'guard_card',number:'',issued_date:'',expiry_date:'',issuing_authority:'',notes:''}); toast('Credential added'); load()
+    setSaveError(null)
+    if (!fe.check(validateCredentialForm(form))) return
+    setSaving(true)
+    const { error } = await supabase.from('credential').insert(credentialFromForm(form, { companyId: emp.company_id, employeeId: emp.id }))
+    if (error) { setSaveError(readableError(error, { fallback: 'Could not save this credential. Please try again.' })); setSaving(false); return }
+    setSaving(false); setShowAdd(false); setForm(emptyCredentialForm()); toast('Credential added'); load()
   }
 
-  async function remove(id) {
-    if (!window.confirm('Delete this credential?')) return
-    await supabase.from('employee_credential').delete().eq('id', id)
-    toast('Credential removed', 'info')
+  // Never deleted: a revoked credential stays on file for the retention period.
+  async function revoke(c) {
+    if (!window.confirm(`Revoke "${credentialTitle(c)}"? It stays on file, marked revoked.`)) return
+    setRevoking(c.id)
+    const { data, error } = await supabase.from('credential').update({ status: 'revoked' }).eq('id', c.id).eq('company_id', emp.company_id).select('id')
+    setRevoking(null)
+    if (error) { toast(friendlyError(error), 'error'); return }
+    if (!data?.length) { toast('Could not revoke this credential. You may not have permission.', 'error'); return }
+    toast('Credential revoked', 'info')
     load()
   }
 
   const inp = {background:'var(--bg-input)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'8px 10px',fontSize:'13px',color:'var(--text-primary)',outline:'none',width:'100%',fontFamily:'var(--font-body)'}
   const lbl = {fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'4px'}
-
-  function isExpiringSoon(date) {
-    if (!date) return false
-    const diff = (new Date(date) - new Date()) / (1000*60*60*24)
-    return diff >= 0 && diff <= 60
-  }
-  function isExpired(date) {
-    if (!date) return false
-    return new Date(date) < new Date()
-  }
+  const pill = {fontSize:'10px',fontWeight:700,padding:'1px 6px',borderRadius:'10px',fontFamily:'var(--font-condensed)',letterSpacing:'0.5px'}
 
   if (loading) return <div style={{padding:'24px',color:'var(--text-muted)',fontSize:'12px'}}>Loading...</div>
 
@@ -263,47 +287,60 @@ function CredentialsTab({emp, canEdit}) {
         {canEdit && <button onClick={()=>setShowAdd(true)} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent)',color:'var(--text-inverse)',border:'none',borderRadius:'var(--radius-sm)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,letterSpacing:'1px',cursor:'pointer'}}><Icon name="plus" size={13}/>ADD</button>}
       </div>
 
+      {loadError && <div role="alert" style={{padding:'8px 12px',borderRadius:'var(--radius-sm)',marginBottom:'12px',fontSize:'12px',background:'var(--color-danger-bg)',color:'var(--color-danger)',border:'1px solid rgba(192,57,43,0.3)'}}>Could not load credentials: {loadError}</div>}
+
       {showAdd && (
         <div style={{background:'var(--bg-surface)',border:'1px solid var(--border)',borderRadius:'var(--radius-md)',padding:'16px',marginBottom:'16px'}}>
-          {saveError && <div style={{padding:'8px 12px',borderRadius:'var(--radius-sm)',marginBottom:'10px',fontSize:'12px',background:'var(--color-danger-bg)',color:'var(--color-danger)',border:'1px solid rgba(192,57,43,0.3)'}}>{saveError}</div>}
-          <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px',marginBottom:'10px'}}>
-            <div><div style={lbl}>Type</div><select style={{...inp,cursor:'pointer'}} value={form.type} onChange={e=>setForm(p=>({...p,type:e.target.value}))}>{CRED_TYPES.map(t=><option key={t} value={t}>{t.replace(/_/g,' ')}</option>)}</select></div>
-            <div><div style={lbl}>Number / ID</div><input style={inp} value={form.number} onChange={e=>setForm(p=>({...p,number:e.target.value}))} placeholder="License or cert number"/></div>
-            <div><div style={lbl}>Issued Date</div><input style={inp} type="date" value={form.issued_date} onChange={e=>setForm(p=>({...p,issued_date:e.target.value}))}/></div>
-            <div><div style={lbl}>Expiry Date</div><input style={inp} type="date" value={form.expiry_date} onChange={e=>setForm(p=>({...p,expiry_date:e.target.value}))}/></div>
-            <div><div style={lbl}>Issuing Authority</div><input style={inp} value={form.issuing_authority} onChange={e=>setForm(p=>({...p,issuing_authority:e.target.value}))} placeholder="State board, agency..."/></div>
-            <div><div style={lbl}>Notes</div><input style={inp} value={form.notes} onChange={e=>setForm(p=>({...p,notes:e.target.value}))}/></div>
+          {saveError && <div role="alert" style={{padding:'8px 12px',borderRadius:'var(--radius-sm)',marginBottom:'10px',fontSize:'12px',background:'var(--color-danger-bg)',color:'var(--color-danger)',border:'1px solid rgba(192,57,43,0.3)'}}>{saveError}</div>}
+          <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'0 10px',marginBottom:'4px'}}>
+            <FormField label="Type" required labelStyle={lbl} {...fe.field('type')}><select style={{...inp,cursor:'pointer'}} value={form.type} onChange={e=>setForm(p=>withCredentialType(p,e.target.value))}>{CREDENTIAL_TYPES.map(t=><option key={t} value={t}>{typeLabel(t)}</option>)}</select></FormField>
+            <FormField label="Name" required labelStyle={lbl} {...fe.field('name')}><input style={inp} value={form.name} onChange={e=>setForm(p=>({...p,name:e.target.value}))} placeholder={form.type==='other'?'e.g. Baton certification':typeLabel(form.type)}/></FormField>
+            <FormField label="Number / ID" labelStyle={lbl} {...fe.field('number')}><input style={inp} value={form.number} onChange={e=>setForm(p=>({...p,number:e.target.value}))} placeholder="License or cert number"/></FormField>
+            <FormField label="Issuing Authority" labelStyle={lbl} {...fe.field('issuing_authority')}><input style={inp} value={form.issuing_authority} onChange={e=>setForm(p=>({...p,issuing_authority:e.target.value}))} placeholder="State board, agency..."/></FormField>
+            <FormField label="Issued Date" labelStyle={lbl} {...fe.field('issued_date')}><input style={inp} type="date" value={form.issued_date} onChange={e=>{ fe.clear('expiry_date'); setForm(p=>({...p,issued_date:e.target.value})) }}/></FormField>
+            <FormField label="Expiry Date" labelStyle={lbl} {...fe.field('expiry_date')}><input style={inp} type="date" value={form.expiry_date} onChange={e=>setForm(p=>({...p,expiry_date:e.target.value}))}/></FormField>
+            <FormField label="Notes" labelStyle={lbl} style={{gridColumn:'1/-1'}} {...fe.field('notes')}><input style={inp} value={form.notes} onChange={e=>setForm(p=>({...p,notes:e.target.value}))}/></FormField>
           </div>
           <div style={{display:'flex',gap:'8px'}}>
             <button onClick={save} disabled={saving} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent)',color:'var(--text-inverse)',border:'none',borderRadius:'var(--radius-sm)',padding:'0 16px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,cursor:'pointer',opacity:saving?0.6:1}}><Icon name="save" size={13}/>{saving?'SAVING...':'SAVE'}</button>
-            <button onClick={()=>{setShowAdd(false);setSaveError(null)}} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'transparent',color:'var(--text-secondary)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',cursor:'pointer'}}>CANCEL</button>
+            <button onClick={()=>{setShowAdd(false);setSaveError(null);fe.reset()}} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'transparent',color:'var(--text-secondary)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',cursor:'pointer'}}>CANCEL</button>
           </div>
         </div>
       )}
 
-      {creds.length === 0 ? (
+      {creds.length === 0 && !loadError ? (
         <div style={{textAlign:'center',padding:'40px',background:'var(--bg-card)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',color:'var(--text-muted)',fontSize:'13px'}}>No credentials on file</div>
       ) : (
         <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>
           {creds.map(c => {
-            const expired = isExpired(c.expiry_date)
-            const soon = !expired && isExpiringSoon(c.expiry_date)
+            const state = credentialState(c)
+            const meta = CRED_PILL[state]
+            const hub = isFromHub(c)
+            const url = safeVerificationUrl(c)
             return (
-              <div key={c.id} style={{background:'var(--bg-card)',border:`1px solid ${expired?'rgba(192,57,43,0.3)':soon?'rgba(232,148,58,0.3)':'var(--border-subtle)'}`,borderRadius:'var(--radius-md)',padding:'14px 16px',display:'flex',alignItems:'center',justifyContent:'space-between',gap:'12px'}}>
+              <div key={c.id} style={{background:'var(--bg-card)',border:`1px solid ${meta.border}`,borderRadius:'var(--radius-md)',padding:'14px 16px',display:'flex',alignItems:'center',justifyContent:'space-between',gap:'12px',opacity:state==='revoked'?0.65:1}}>
                 <div style={{flex:1,minWidth:0}}>
                   <div style={{display:'flex',alignItems:'center',gap:'8px',flexWrap:'wrap'}}>
-                    <span style={{fontSize:'13px',fontWeight:600,color:'var(--text-primary)',textTransform:'capitalize'}}>{c.type.replace(/_/g,' ')}</span>
-                    {expired && <span style={{fontSize:'10px',fontWeight:700,padding:'1px 6px',borderRadius:'10px',background:'var(--color-danger-bg)',color:'var(--color-danger)',fontFamily:'var(--font-condensed)'}}>EXPIRED</span>}
-                    {soon && <span style={{fontSize:'10px',fontWeight:700,padding:'1px 6px',borderRadius:'10px',background:'var(--color-warning-bg)',color:'var(--color-warning)',fontFamily:'var(--font-condensed)'}}>EXPIRING SOON</span>}
+                    <span style={{fontSize:'13px',fontWeight:600,color:'var(--text-primary)',textDecoration:state==='revoked'?'line-through':'none'}}>{credentialTitle(c)}</span>
+                    <span style={{...pill,background:meta.bg,color:meta.color}}>{meta.label}</span>
+                    {hub && <span style={{...pill,background:'var(--accent-bg)',color:'var(--accent)',border:'1px solid var(--accent-border)'}}>From NPS training</span>}
                   </div>
-                  {c.number && <div style={{fontSize:'12px',color:'var(--text-muted)',marginTop:'2px'}}>#{c.number}</div>}
+                  {c.credential_name && c.credential_type && credentialTitle(c) !== typeLabel(c.credential_type) && <div style={{fontSize:'12px',color:'var(--text-muted)',marginTop:'2px'}}>{typeLabel(c.credential_type)}</div>}
+                  {c.credential_number && <div style={{fontSize:'12px',color:'var(--text-muted)',marginTop:'2px'}}>#{c.credential_number}</div>}
                   <div style={{fontSize:'12px',color:'var(--text-muted)',marginTop:'2px',display:'flex',gap:'12px',flexWrap:'wrap'}}>
-                    {c.issued_date && <span>Issued {fmt(c.issued_date)}</span>}
-                    {c.expiry_date && <span style={{color:expired?'var(--color-danger)':soon?'var(--color-warning)':undefined}}>Expires {fmt(c.expiry_date)}</span>}
+                    {c.issue_date && <span>Issued {formatDay(c.issue_date)}</span>}
+                    {c.expiry_date && <span style={{color:state==='expired'?'var(--color-danger)':state==='expiring'?'var(--color-warning)':undefined}}>Expires {formatDay(c.expiry_date)}</span>}
                     {c.issuing_authority && <span>{c.issuing_authority}</span>}
+                    {url && <a href={url} target="_blank" rel="noopener noreferrer" style={{color:'var(--accent)'}}>Verify</a>}
                   </div>
+                  {c.notes && <div style={{fontSize:'12px',color:'var(--text-secondary)',marginTop:'4px'}}>{c.notes}</div>}
                 </div>
-                {canEdit && <button onClick={()=>remove(c.id)} style={{background:'transparent',border:'none',color:'var(--text-muted)',cursor:'pointer',padding:'4px',display:'flex',borderRadius:'var(--radius-sm)',flexShrink:0}}><Icon name="trash-2" size={14}/></button>}
+                {canEdit && canRevoke(c) && (
+                  <button onClick={()=>revoke(c)} disabled={revoking===c.id} title="Revoke (kept on file)" style={{display:'inline-flex',alignItems:'center',gap:'4px',background:'transparent',border:'1px solid var(--border)',color:'var(--text-secondary)',cursor:'pointer',padding:'4px 8px',borderRadius:'var(--radius-sm)',fontSize:'11px',fontFamily:'var(--font-condensed)',letterSpacing:'0.5px',flexShrink:0,opacity:revoking===c.id?0.6:1}}>
+                    <Icon name="minus-circle" size={12}/>{revoking===c.id?'REVOKING...':'REVOKE'}
+                  </button>
+                )}
+                {canEdit && hub && state!=='revoked' && <span style={{fontSize:'11px',color:'var(--text-muted)',flexShrink:0}}>Managed in NPS Hub</span>}
               </div>
             )
           })}
@@ -388,22 +425,29 @@ function EmpEditModal({ emp, onClose, onSaved }) {
   const toast = useToast()
   const { profile } = useAuth()
   const roleOptions = buildRoleOptions(profile?.company)
-  const STATUS_LIST = ['active','inactive','probation','suspended','terminated']
   const EMP_TYPES  = ['full_time','part_time','contract','1099']
   // phone_number lives in employee_private, notes in employee_hr. Only edit them if RLS returned the row.
+  // Status is changed only through the Change Status dialog (set_employee_status), not here.
   const [form, setForm] = useState({
     first_name: emp.first_name||'', last_name: emp.last_name||'', middle_name: emp.middle_name||'',
     email: emp.email||'', phone_number: emp.phone_number||'', position_title: emp.position_title||'',
-    role: emp.role||'officer', status: emp.status||'active', employment_type: emp.employment_type||'full_time',
+    role: emp.role||'officer', employment_type: emp.employment_type||'full_time',
     is_armed: emp.is_armed||false, has_app_access: emp.has_app_access||false,
     hire_date: emp.hire_date||'', notes: emp.notes||'', employee_id_number: emp.employee_id_number||'',
   })
   const [saving, setSaving] = useState(false)
+  const fe = useFieldErrors()
   function setF(k,v) { setForm(p=>({...p,[k]:v})) }
   const inp = {background:'var(--bg-input)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'9px 12px',fontSize:'13px',color:'var(--text-primary)',outline:'none',width:'100%',fontFamily:'var(--font-body)'}
   const lbl = {fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'4px'}
 
   async function save() {
+    if (!fe.check({
+      first_name: requireText(form.first_name, 'Enter a first name.'),
+      last_name: requireText(form.last_name, 'Enter a last name.'),
+      // Optional, but must be valid; app access needs one (the invite goes by email).
+      email: form.has_app_access && !form.email.trim() ? 'Enter an email address. App access needs one.' : requireEmail(form.email, { required: false }),
+    })) return
     setSaving(true)
     const phone = form.phone_number.trim()||null
     const notes = form.notes.trim()||null
@@ -412,16 +456,21 @@ function EmpEditModal({ emp, onClose, onSaved }) {
         first_name:form.first_name.trim(), last_name:form.last_name.trim(),
         middle_name:form.middle_name.trim()||null, email:form.email.trim()||null,
         position_title:form.position_title.trim()||null,
-        role:form.role, status:form.status, employment_type:form.employment_type,
+        employment_type:form.employment_type,
         is_armed:form.is_armed, has_app_access:form.has_app_access,
         hire_date:form.hire_date||null,
         employee_id_number:form.employee_id_number.trim()||null,
       }).eq('id', emp.id)
       if (error) throw error
+      // set_user_role updates employee.role and user_profile.role together.
+      if (form.role !== emp.role) {
+        const { error: roleErr } = await setUserRole(emp.id, form.role, null)
+        if (roleErr) throw roleErr
+      }
       if (emp.hasPrivate && phone !== (emp.phone_number||null)) await saveEmployeePrivate(emp.id, { phone_number: phone }, emp.company_id)
       if (emp.hasHr && notes !== (emp.notes||null)) await saveEmployeeHr(emp.id, { notes }, emp.company_id)
     } catch (e) {
-      toast(friendlyError(e), 'error')
+      toast(readableError(e, { fallback: 'Could not save the changes. Please try again.' }), 'error')
       setSaving(false)
       return
     }
@@ -436,7 +485,6 @@ function EmpEditModal({ emp, onClose, onSaved }) {
           email:           { label:'Email',           changeType:'field_update' },
           ...(emp.hasPrivate ? { phone_number: { label:'Phone', changeType:'field_update' } } : {}),
           role:            { label:'Role',             changeType:'field_update' },
-          status:          { label:'Status',           changeType:'status_change' },
           position_title:  { label:'Position Title',   changeType:'field_update' },
           employment_type: { label:'Employment Type',  changeType:'field_update' },
         }
@@ -456,14 +504,13 @@ function EmpEditModal({ emp, onClose, onSaved }) {
         </div>
         <div style={{padding:'20px',flex:1,display:'flex',flexDirection:'column',gap:'12px'}}>
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px'}}>
-            <div><div style={lbl}>First Name</div><input style={inp} value={form.first_name} onChange={e=>setF('first_name',e.target.value)}/></div>
-            <div><div style={lbl}>Last Name</div><input style={inp} value={form.last_name} onChange={e=>setF('last_name',e.target.value)}/></div>
-            <div><div style={lbl}>Email</div><input style={inp} type="email" value={form.email} onChange={e=>setF('email',e.target.value)}/></div>
+            <FormField label="First Name" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('first_name')}><input style={inp} value={form.first_name} onChange={e=>setF('first_name',e.target.value)}/></FormField>
+            <FormField label="Last Name" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('last_name')}><input style={inp} value={form.last_name} onChange={e=>setF('last_name',e.target.value)}/></FormField>
+            <FormField label="Email" labelStyle={lbl} style={{marginBottom:0}} {...fe.field('email')}><input style={inp} type="email" value={form.email} onChange={e=>setF('email',e.target.value)}/></FormField>
             {emp.hasPrivate && <div><div style={lbl}>Phone</div><input style={inp} value={form.phone_number} onChange={e=>setF('phone_number',e.target.value)}/></div>}
             <div><div style={lbl}>Position Title</div><input style={inp} value={form.position_title} onChange={e=>setF('position_title',e.target.value)}/></div>
             <div><div style={lbl}>Employee ID</div><input style={inp} value={form.employee_id_number} onChange={e=>setF('employee_id_number',e.target.value)}/></div>
             <div><div style={lbl}>Role</div><select style={{...inp,cursor:'pointer'}} value={form.role} onChange={e=>setF('role',e.target.value)}>{roleOptions.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select></div>
-            <div><div style={lbl}>Status</div><select style={{...inp,cursor:'pointer'}} value={form.status} onChange={e=>setF('status',e.target.value)}>{STATUS_LIST.map(s=><option key={s} value={s}>{s}</option>)}</select></div>
             <div><div style={lbl}>Employment Type</div><select style={{...inp,cursor:'pointer'}} value={form.employment_type} onChange={e=>setF('employment_type',e.target.value)}>{EMP_TYPES.map(t=><option key={t} value={t}>{t.replace('_',' ')}</option>)}</select></div>
             <div><div style={lbl}>Hire Date</div><input style={inp} type="date" value={form.hire_date} onChange={e=>setF('hire_date',e.target.value)}/></div>
           </div>
@@ -473,7 +520,7 @@ function EmpEditModal({ emp, onClose, onSaved }) {
               <input type="checkbox" checked={form.is_armed} onChange={e=>setF('is_armed',e.target.checked)} style={{accentColor:'var(--accent)',width:'16px',height:'16px'}}/>Armed
             </label>
             <label style={{display:'flex',alignItems:'center',gap:'8px',fontSize:'13px',color:'var(--text-primary)',cursor:'pointer'}}>
-              <input type="checkbox" checked={form.has_app_access} onChange={e=>setF('has_app_access',e.target.checked)} style={{accentColor:'var(--accent)',width:'16px',height:'16px'}}/>App Access
+              <input type="checkbox" checked={form.has_app_access} onChange={e=>{ fe.clear('email'); setF('has_app_access',e.target.checked) }} style={{accentColor:'var(--accent)',width:'16px',height:'16px'}}/>App Access
             </label>
           </div>
         </div>
@@ -490,6 +537,9 @@ function EmpEditModal({ emp, onClose, onSaved }) {
 
 export default function EmployeeProfile({ emp: listEmp, allEmployees, activeTab, onTabChange, onNavigate, onClose, canViewSensitive, canEdit, onRefresh, profile }) {
   const [editing, setEditing] = useState(false)
+  const { can: tabCan } = usePermissions(['hr.documents', 'employees.view_pay'])
+  const canDocs = tabCan['hr.documents']
+  const tabs = TABS.filter(t => (t.id !== 'documents' || canDocs) && (t.id !== 'paystubs' || tabCan['employees.view_pay']))
   // The directory row has no private/HR data; load the full record (RLS-filtered) for this employee.
   const [loaded, setLoaded] = useState(null) // { id, detail, error }
   useEffect(() => {
@@ -510,10 +560,14 @@ export default function EmployeeProfile({ emp: listEmp, allEmployees, activeTab,
   useEffect(() => { setStatusDone(null) }, [emp.id])
   const empStatus = statusDone || emp.status
   // In the header (not the Overview tab) so they show on every tab without scrolling.
-  // Same gate as Suspend / Terminate (canEdit = lieutenant and above, from Personnel).
-  const canReactivate = canEdit && REACTIVATE_FROM.includes(empStatus)
-  const canRehire     = canEdit && empStatus === 'terminated'
-  const canRestore    = canEdit && empStatus === 'archived'
+  // Lieutenant and above (canEdit, from Personnel) plus the database permission for
+  // leaving the current status: suspend for suspended, rehire for terminated, archive for archived.
+  const activationKey = permissionForActivation(empStatus)
+  const canActivateFrom = usePermission(activationKey)
+  const activationAllowed = !activationKey || canActivateFrom
+  const canReactivate = canEdit && activationAllowed && REACTIVATE_FROM.includes(empStatus)
+  const canRehire     = canEdit && activationAllowed && empStatus === 'terminated'
+  const canRestore    = canEdit && activationAllowed && empStatus === 'archived'
   const rc = ROLE_COLORS[emp.role] || ROLE_COLORS.officer
   const sc = STATUS_COLORS[empStatus] || STATUS_COLORS.inactive
   const ini = `${emp.first_name?.[0]??''}${emp.last_name?.[0]??''}`.toUpperCase()
@@ -532,10 +586,10 @@ export default function EmployeeProfile({ emp: listEmp, allEmployees, activeTab,
   async function returnToActive(mode) {
     if (mode === 'rehire' && !window.confirm(`Rehire ${emp.first_name} ${emp.last_name}? Their status will be set to Active and the termination details will be cleared.`)) return
     setReactivating(true)
-    const { error } = await returnEmployeeToActive({ ...emp, status: empStatus }, { mode, actor: profile })
+    const { error } = await returnEmployeeToActive(emp)
     if (error) {
       setReactivating(false)
-      toast(friendlyError(error), 'error')
+      toast(dbErrorMessage(error), 'error')
       return
     }
     setReactivating(false)
@@ -609,7 +663,7 @@ export default function EmployeeProfile({ emp: listEmp, allEmployees, activeTab,
 
         {/* Tab Bar */}
         <div style={{display:'flex',overflowX:'auto',borderBottom:'1px solid var(--border)',flexShrink:0,scrollbarWidth:'none',WebkitOverflowScrolling:'touch'}}>
-          {TABS.map(tab => (
+          {tabs.map(tab => (
             <button key={tab.id} onClick={()=>onTabChange(tab.id)}
               style={{flex:'1',minWidth:'70px',display:'flex',alignItems:'center',justifyContent:'center',gap:'5px',padding:'0 10px',height:'44px',background:'transparent',border:'none',borderBottom:`2px solid ${activeTab===tab.id?'var(--accent)':'transparent'}`,color:activeTab===tab.id?'var(--accent)':'var(--text-muted)',fontSize:'11px',fontFamily:'var(--font-condensed)',letterSpacing:'0.3px',cursor:'pointer',whiteSpace:'nowrap',transition:'all 150ms ease',fontWeight:activeTab===tab.id?700:400,textAlign:'center'}}>
               <Icon name={tab.icon} size={12}/>
@@ -625,13 +679,13 @@ export default function EmployeeProfile({ emp: listEmp, allEmployees, activeTab,
           )}
           {activeTab === 'overview' && detail && <OverviewTab emp={detail} canViewSensitive={canViewSensitive} canEdit={canEdit} onRefresh={onRefresh} onEdit={()=>setEditing(true)} viewerProfile={profile}/>}
           {activeTab === 'credentials' && <CredentialsTab emp={emp} canEdit={canEdit}/>}
-          {activeTab === 'training'    && <TrainingTab emp={emp} canEdit={canEdit}/>}
-          {activeTab === 'documents'   && <DocumentsTab emp={emp} canEdit={canEdit}/>}
+          {activeTab === 'training'    && <TrainingTab emp={emp}/>}
+          {activeTab === 'documents' && canDocs && <DocumentsTab emp={emp} canEdit={canEdit}/>}
           {activeTab === 'pto'         && <PTOTab emp={emp} canEdit={canEdit}/>}
           {activeTab === 'uniforms'    && <UniformsTab emp={emp} canEdit={canEdit}/>}
           {activeTab === 'reviews'     && <ReviewsTab emp={emp}/>}
           {activeTab === 'notes'       && <NotesTab emp={emp} canEdit={canEdit}/>}
-          {activeTab === 'paystubs'    && <EmpPayStubsTab emp={emp} canEdit={canEdit}/>}
+          {activeTab === 'paystubs' && tabCan['employees.view_pay'] && <EmpPayStubsTab/>}
           {activeTab === 'changelog'   && <ChangeLogTab emp={emp}/>}
         </div>
       </div>
@@ -641,21 +695,18 @@ export default function EmployeeProfile({ emp: listEmp, allEmployees, activeTab,
 
 // ── Training Tab ──────────────────────────────────────────────────────────────
 
-const ASSIGN_STATUS_META = {
-  not_started:  { bg:'var(--border)',              color:'var(--text-muted)',    label:'Not Started' },
-  in_progress:  { bg:'var(--color-info-bg)',       color:'var(--color-info)',    label:'In Progress' },
-  completed:    { bg:'var(--color-success-bg)',    color:'var(--color-success)', label:'Completed' },
-  overdue:      { bg:'var(--color-danger-bg)',     color:'var(--color-danger)',  label:'Overdue' },
-  pending:      { bg:'var(--border)',              color:'var(--text-muted)',    label:'Pending' },
-}
 
-function TrainingTab({ emp, canEdit }) {
+function TrainingTab({ emp }) {
+  // Assigning needs training.manage (sergeant and up by default), not Personnel edit rights.
+  const canAssign = usePermission('training.manage')
   const [assignments, setAssignments] = useState([])
   const [courses, setCourses]         = useState([])
   const [loading, setLoading]         = useState(true)
   const [showAssign, setShowAssign]   = useState(false)
   const [form, setForm]               = useState({ course_id:'', due_date:'' })
   const [assigning, setAssigning]     = useState(false)
+  const [assignError, setAssignError] = useState(null)
+  const { profile: viewer }           = useAuth()
 
   useEffect(() => { load() }, [emp.id])
 
@@ -663,7 +714,7 @@ function TrainingTab({ emp, canEdit }) {
     setLoading(true)
     const [{ data: aData }, { data: cData }] = await Promise.all([
       supabase.from('training_assignment').select('*, training_course(title,description)').eq('employee_id', emp.id).order('created_at', {ascending:false}),
-      supabase.from('training_course').select('id,title').eq('company_id', emp.company_id).eq('status','active').order('title'),
+      supabase.from('training_course').select('id,title,ai_drafted,ai_reviewed_at,requires_quiz').eq('company_id', emp.company_id).eq('status','active').order('title'),
     ])
     setAssignments(aData||[])
     setCourses(cData||[])
@@ -672,9 +723,22 @@ function TrainingTab({ emp, canEdit }) {
 
   async function assign() {
     if (!form.course_id) return
-    setAssigning(true)
-    await supabase.from('training_assignment').insert({ company_id:emp.company_id, employee_id:emp.id, course_id:form.course_id, status:'not_started', assigned_at:new Date().toISOString(), due_date:form.due_date||null })
-    setAssigning(false); setShowAssign(false); setForm({ course_id:'', due_date:'' }); load()
+    const course = courses.find(c => c.id === form.course_id)
+    setAssigning(true); setAssignError(null)
+    // AI review and, for quiz-required courses, at least one saved question.
+    let quizCount = 0
+    if (course?.requires_quiz) {
+      try { quizCount = (await loadQuizForEdit(course.id)).length }
+      catch (e) { setAssigning(false); setAssignError(`Could not check the quiz: ${e.message}`); return }
+    }
+    const blockReason = assignBlockReason(course, quizCount)
+    if (blockReason) { setAssigning(false); setAssignError(blockReason); return }
+    // assigned_by is the signed-in user's own employee record.
+    const { data: me } = await supabase.from('employee').select('id').eq('user_id', viewer?.id).eq('company_id', emp.company_id).maybeSingle()
+    const { error } = await assignTraining({ companyId:emp.company_id, courseId:form.course_id, employeeIds:[emp.id], assignedBy:me?.id, dueDate:form.due_date })
+    setAssigning(false)
+    if (error) { setAssignError(error); return }
+    setShowAssign(false); setForm({ course_id:'', due_date:'' }); load()
   }
 
   const completed = assignments.filter(a=>a.status==='completed').length
@@ -697,10 +761,10 @@ function TrainingTab({ emp, canEdit }) {
             </div>
           )}
         </div>
-        {canEdit && <button onClick={()=>setShowAssign(true)} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent)',color:'var(--text-inverse)',border:'none',borderRadius:'var(--radius-sm)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,letterSpacing:'1px',cursor:'pointer'}}><Icon name="plus" size={13}/>ASSIGN TRAINING</button>}
+        {canAssign && <button onClick={()=>setShowAssign(true)} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent)',color:'var(--text-inverse)',border:'none',borderRadius:'var(--radius-sm)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,letterSpacing:'1px',cursor:'pointer'}}><Icon name="plus" size={13}/>ASSIGN TRAINING</button>}
       </div>
 
-      {showAssign && (
+      {canAssign && showAssign && (
         <div style={{background:'var(--bg-surface)',border:'1px solid var(--border)',borderRadius:'var(--radius-md)',padding:'14px',marginBottom:'14px'}}>
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px',marginBottom:'10px'}}>
             <div>
@@ -714,6 +778,7 @@ function TrainingTab({ emp, canEdit }) {
               <input type="date" value={form.due_date} onChange={e=>setForm(p=>({...p,due_date:e.target.value}))} style={{background:'var(--bg-input)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'8px 10px',fontSize:'13px',color:'var(--text-primary)',outline:'none',width:'100%'}}/>
             </div>
           </div>
+          {assignError && <div role="alert" style={{fontSize:'12px',color:'var(--color-danger)',marginBottom:'8px'}}>{assignError}</div>}
           <div style={{display:'flex',gap:'8px'}}>
             <button onClick={assign} disabled={!form.course_id||assigning} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent)',color:'var(--text-inverse)',border:'none',borderRadius:'var(--radius-sm)',padding:'0 14px',height:'34px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,cursor:'pointer',opacity:(!form.course_id||assigning)?0.6:1}}><Icon name="save" size={13}/>{assigning?'ASSIGNING...':'ASSIGN'}</button>
             <button onClick={()=>setShowAssign(false)} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'transparent',color:'var(--text-secondary)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'0 12px',height:'34px',fontFamily:'var(--font-condensed)',fontSize:'12px',cursor:'pointer'}}>CANCEL</button>
@@ -726,7 +791,7 @@ function TrainingTab({ emp, canEdit }) {
       ) : (
         <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>
           {assignments.map(a => {
-            const meta = ASSIGN_STATUS_META[a.status] || ASSIGN_STATUS_META.pending
+            const meta = assignmentStatusMeta(a.status)
             const course = a.training_course
             return (
               <div key={a.id} style={{background:'var(--bg-card)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',padding:'12px 16px',display:'flex',alignItems:'flex-start',gap:'12px'}}>
@@ -735,7 +800,7 @@ function TrainingTab({ emp, canEdit }) {
                   <div style={{fontSize:'11px',color:'var(--text-muted)',display:'flex',gap:'10px',flexWrap:'wrap'}}>
                     <span>Assigned {fmtD(a.assigned_at)}</span>
                     {a.due_date && <span style={{color:new Date(a.due_date)<new Date()&&a.status!=='completed'?'var(--color-danger)':undefined}}>Due {fmtD(a.due_date)}</span>}
-                    {a.completed_at && <span style={{color:'var(--color-success)'}}>Completed {fmtD(a.completed_at)}</span>}
+                    {a.completion_date && <span style={{color:'var(--color-success)'}}>Completed {fmtD(a.completion_date)}</span>}
                   </div>
                 </div>
                 <span style={{fontSize:'11px',fontWeight:700,padding:'2px 8px',borderRadius:'10px',background:meta.bg,color:meta.color,fontFamily:'var(--font-condensed)',whiteSpace:'nowrap'}}>{meta.label}</span>
@@ -750,14 +815,13 @@ function TrainingTab({ emp, canEdit }) {
 
 // ── Documents Tab ─────────────────────────────────────────────────────────────
 
-const DOC_TYPES_LIST = ['I-9','Handbook Acknowledgment','Write-Up','Doctor Note','Contract','Guard License','Background Check','Other']
-
 function DocumentsTab({ emp, canEdit }) {
   const toast = useToast()
   const [docs, setDocs]       = useState([])
   const [loading, setLoading] = useState(true)
   const [showAdd, setShowAdd] = useState(false)
-  const [form, setForm]       = useState({ doc_type:'I-9', file_name:'' })
+  const [form, setForm]       = useState({ doc_type:'i9', file_name:'' })
+  const canMedical            = usePermission('employees.view_medical')
   const [uploading, setUploading] = useState(false)
   const [error, setError]     = useState(null)
   const fileRef               = useRef(null)
@@ -773,16 +837,21 @@ function DocumentsTab({ emp, canEdit }) {
 
   async function upload(file) {
     if (!file) return
+    if (isMedicalType(form.doc_type) && !canMedical) { setError('You do not have permission to upload medical documents.'); return }
     setUploading(true); setError(null)
-    const ext = file.name.split('.').pop()
     const fname = form.file_name.trim() || file.name
-    const path = `${emp.company_id}/${emp.id}/${Date.now()}-${fname}.${ext}`
-    const { data: upData, error: upErr } = await supabase.storage.from('employee-documents').upload(path, file, { upsert:true, contentType:file.type })
-    if (upErr) { setError(friendlyError(upErr)); setUploading(false); return }
-    const { data:{ publicUrl } } = supabase.storage.from('employee-documents').getPublicUrl(upData.path)
-    const { error: insErr } = await supabase.from('employee_document').insert({ company_id:emp.company_id, employee_id:emp.id, doc_type:form.doc_type, file_name:fname, file_url:publicUrl, uploaded_at:new Date().toISOString() })
+    // {company}/{employee}/{medical|general}/{uuid}-{name}: storage rules key off the folders.
+    let path
+    try {
+      path = buildPath(BUCKETS.EMPLOYEE_DOCUMENTS, { companyId: emp.company_id, employeeId: emp.id, kind: isMedicalType(form.doc_type) ? 'medical' : 'general', filename: file.name })
+    } catch (e) { setError(e.message); setUploading(false); return }
+    const { path: storedPath, error: upErr } = await uploadFile(BUCKETS.EMPLOYEE_DOCUMENTS, path, file)
+    if (upErr) { setError(upErr); setUploading(false); if (fileRef.current) fileRef.current.value = ''; return }
+    // file_url holds the storage PATH; a signed URL is created when someone clicks View.
+    const { error: insErr } = await supabase.from('employee_document').insert({ company_id:emp.company_id, employee_id:emp.id, doc_type:form.doc_type, file_name:fname, file_url:storedPath, uploaded_at:new Date().toISOString() })
     if (insErr) setError(friendlyError(insErr))
-    else { setShowAdd(false); setForm({ doc_type:'I-9', file_name:'' }); toast('Document uploaded') }
+    else { setShowAdd(false); setForm({ doc_type:'i9', file_name:'' }); toast('Document uploaded') }
+    if (fileRef.current) fileRef.current.value = ''
     setUploading(false); load()
   }
 
@@ -807,8 +876,9 @@ function DocumentsTab({ emp, canEdit }) {
             <div>
               <div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'4px'}}>Document Type</div>
               <select style={{background:'var(--bg-input)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'8px 10px',fontSize:'13px',color:'var(--text-primary)',outline:'none',width:'100%',cursor:'pointer'}} value={form.doc_type} onChange={e=>setForm(p=>({...p,doc_type:e.target.value}))}>
-                {DOC_TYPES_LIST.map(t=><option key={t}>{t}</option>)}
+                {DOCUMENT_TYPES.filter(t => t.value !== 'medical' || canMedical).map(t=><option key={t.value} value={t.value}>{t.label}</option>)}
               </select>
+              <div style={{fontSize:'11px',color:'var(--text-muted)',marginTop:'4px',lineHeight:1.4}}>{canMedical ? MEDICAL_TYPE_HINT : 'Medical documents can only be uploaded by people allowed to see medical records.'}</div>
             </div>
             <div>
               <div style={{fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',marginBottom:'4px'}}>File Label (optional)</div>
@@ -819,6 +889,7 @@ function DocumentsTab({ emp, canEdit }) {
             <button onClick={()=>fileRef.current?.click()} disabled={uploading} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent)',color:'var(--text-inverse)',border:'none',borderRadius:'var(--radius-sm)',padding:'0 14px',height:'34px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,cursor:'pointer',opacity:uploading?0.6:1}}><Icon name="upload" size={13}/>{uploading?'UPLOADING...':'CHOOSE FILE'}</button>
             <button onClick={()=>setShowAdd(false)} style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'transparent',color:'var(--text-secondary)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'0 12px',height:'34px',fontFamily:'var(--font-condensed)',fontSize:'12px',cursor:'pointer'}}>CANCEL</button>
           </div>
+          <UploadFormatNote />
         </div>
       )}
       {docs.length === 0 ? (
@@ -829,11 +900,13 @@ function DocumentsTab({ emp, canEdit }) {
             <div key={doc.id} style={{background:'var(--bg-card)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',padding:'12px 16px',display:'flex',alignItems:'center',gap:'12px'}}>
               <Icon name="file-text" size={18} color="var(--text-muted)"/>
               <div style={{flex:1}}>
-                <div style={{fontSize:'13px',fontWeight:600,color:'var(--text-primary)'}}>{doc.file_name||doc.doc_type}</div>
-                <div style={{fontSize:'11px',color:'var(--text-muted)'}}>{doc.doc_type} · {doc.uploaded_at?new Date(doc.uploaded_at).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):''}</div>
+                <div style={{fontSize:'13px',fontWeight:600,color:'var(--text-primary)'}}>{doc.file_name||documentTypeLabel(doc.doc_type)}</div>
+                <div style={{fontSize:'11px',color:'var(--text-muted)'}}>{documentTypeLabel(doc.doc_type)} ·{doc.uploaded_at?new Date(doc.uploaded_at).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):''}</div>
               </div>
               <div style={{display:'flex',gap:'6px'}}>
-                {doc.file_url && <a href={doc.file_url} target="_blank" rel="noreferrer" style={{display:'inline-flex',alignItems:'center',gap:'5px',background:'var(--accent-bg)',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-sm)',color:'var(--accent)',fontFamily:'var(--font-condensed)',fontSize:'11px',fontWeight:700,cursor:'pointer',padding:'0 10px',height:'30px',textDecoration:'none'}}><Icon name="eye" size={11}/>VIEW</a>}
+                {doc.file_url && (isMedicalType(doc.doc_type) && !canMedical
+                  ? <span style={{fontSize:'11px',color:'var(--text-muted)',fontStyle:'italic'}}>Restricted</span>
+                  : <SignedLink bucket={BUCKETS.EMPLOYEE_DOCUMENTS} path={doc.file_url} style={{display:'inline-flex',alignItems:'center',gap:'5px',background:'var(--accent-bg)',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-sm)',color:'var(--accent)',fontFamily:'var(--font-condensed)',fontSize:'11px',fontWeight:700,padding:'0 10px',height:'30px'}}><Icon name="eye" size={11}/>VIEW</SignedLink>)}
                 {canEdit && <button onClick={()=>del(doc.id)} style={{background:'transparent',border:'none',color:'var(--text-muted)',cursor:'pointer',padding:'4px',display:'flex'}}><Icon name="trash-2" size={13}/></button>}
               </div>
             </div>
@@ -1075,80 +1148,14 @@ function ReviewsTab({ emp }) {
 
 // ── Pay Stubs Tab ─────────────────────────────────────────────────────────────
 
-function EmpPayStubsTab({ emp, canEdit }) {
-  const [runs, setRuns]           = useState([])
-  const [connected, setConnected] = useState(false)
-  const [loading, setLoading]     = useState(true)
-
-  useEffect(() => { load() }, [emp.id])
-
-  async function load() {
-    setLoading(true)
-    const [{ data: gustoConn }, { data: payrollRuns }] = await Promise.all([
-      supabase.from('gusto_connection').select('gusto_company_id').eq('company_id', emp.company_id).maybeSingle(),
-      supabase.from('payroll_run').select('*').eq('company_id', emp.company_id).order('pay_period_end', {ascending:false}).limit(20),
-    ])
-    setConnected(!!gustoConn?.gusto_company_id)
-    setRuns(payrollRuns || [])
-    setLoading(false)
-  }
-
-  async function viewStub(run) {
-    try {
-      const { data, error } = await supabase.functions.invoke('gusto-proxy', {
-        body: { action:'pay-stub-url', company_id:emp.company_id, payroll_id:run.gusto_payroll_id }
-      })
-      if (error || !data?.url) throw new Error(error?.message || 'No stub URL')
-      window.open(data.url, '_blank')
-    } catch(e) {
-      alert('Could not load pay stub: ' + e.message)
-    }
-  }
-
-  const fmtD = d => d ? new Date(d).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) : '—'
-  const fmtM = n => n != null ? new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n) : '—'
-
-  if (loading) return <div style={{padding:'24px',color:'var(--text-muted)',fontSize:'12px'}}>Loading...</div>
-
-  if (!connected) return (
-    <div style={{padding:'24px',textAlign:'center'}}>
-      <Icon name="dollar-sign" size={32} color="var(--border-subtle)"/>
-      <div style={{marginTop:'14px',fontSize:'14px',color:'var(--text-primary)',fontWeight:600}}>Gusto not connected</div>
-      <div style={{marginTop:'6px',fontSize:'12px',color:'var(--text-muted)',lineHeight:1.6}}>Connect Gusto in the Payroll page to view pay stubs and run payroll.</div>
-      <a href="/payroll" style={{display:'inline-flex',alignItems:'center',gap:'6px',marginTop:'16px',background:'var(--accent)',color:'var(--text-inverse)',border:'none',borderRadius:'var(--radius-sm)',padding:'0 16px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,letterSpacing:'1px',textDecoration:'none'}}>
-        <Icon name="link" size={13}/>CONNECT GUSTO
-      </a>
-    </div>
-  )
-
+// Payroll is not connected yet, so this is a placeholder. It does not read
+// gusto_connection or payroll_run or call the gusto-proxy function.
+function EmpPayStubsTab() {
   return (
-    <div style={{padding:'24px'}}>
-      <div style={{fontSize:'12px',color:'var(--text-muted)',marginBottom:'14px'}}>{runs.length} payroll run{runs.length!==1?'s':''} on record</div>
-      {runs.length === 0 ? (
-        <div style={{textAlign:'center',padding:'40px',background:'var(--bg-card)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',color:'var(--text-muted)',fontSize:'13px'}}>No payroll runs yet. Submit payroll in the Payroll page.</div>
-      ) : (
-        <div style={{display:'flex',flexDirection:'column',gap:'8px'}}>
-          {runs.map(run => {
-            const statusBg = run.status==='processed'?'var(--color-success-bg)':run.status==='submitted'?'var(--color-info-bg)':'var(--border)'
-            const statusC  = run.status==='processed'?'var(--color-success)':run.status==='submitted'?'var(--color-info)':'var(--text-muted)'
-            return (
-              <div key={run.id} style={{background:'var(--bg-card)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',padding:'12px 16px',display:'flex',alignItems:'center',gap:'12px'}}>
-                <div style={{flex:1}}>
-                  <div style={{fontSize:'13px',fontWeight:600,color:'var(--text-primary)'}}>{fmtD(run.pay_period_start)} – {fmtD(run.pay_period_end)}</div>
-                  <div style={{fontSize:'11px',color:'var(--text-muted)',marginTop:'2px'}}>Submitted {fmtD(run.submitted_at)}</div>
-                </div>
-                {run.total_gross != null && <div style={{fontFamily:'var(--font-condensed)',fontWeight:700,color:'var(--text-primary)'}}>{fmtM(run.total_gross)}</div>}
-                <span style={{fontSize:'11px',fontWeight:700,padding:'2px 8px',borderRadius:'10px',background:statusBg,color:statusC,fontFamily:'var(--font-condensed)',textTransform:'uppercase'}}>{run.status}</span>
-                {run.gusto_payroll_id && (
-                  <button onClick={()=>viewStub(run)} style={{display:'inline-flex',alignItems:'center',gap:'5px',background:'var(--accent-bg)',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-sm)',color:'var(--accent)',fontFamily:'var(--font-condensed)',fontSize:'11px',fontWeight:700,cursor:'pointer',padding:'0 10px',height:'30px'}}>
-                    <Icon name="eye" size={11}/>STUB
-                  </button>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      )}
+    <div style={{padding:'40px 24px',textAlign:'center'}}>
+      <Icon name="dollar-sign" size={32} color="var(--border-subtle)"/>
+      <div style={{marginTop:'12px',fontFamily:'var(--font-display)',fontSize:'16px',letterSpacing:'2px',color:'var(--text-muted)'}}>PAY STUBS COMING SOON</div>
+      <div style={{fontSize:'12px',color:'var(--text-muted)',maxWidth:'360px',margin:'6px auto 0',lineHeight:1.5}}>Pay stubs will appear here once a payroll provider is connected.</div>
     </div>
   )
 }

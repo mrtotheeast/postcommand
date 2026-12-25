@@ -5,6 +5,7 @@ import { withLoadTimeout } from '../../lib/withLoadTimeout'
 import { useToast } from '../../components/ui/Toast'
 import { ROLE_LEVELS, ROLE_LABELS } from '../../config/roles'
 import Icon from '../../components/ui/Icon'
+import { shiftHours } from '../../lib/shiftTime'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -17,7 +18,8 @@ function fmtDate(ts) {
   return new Date(ts).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
 }
 function fmtDur(start, end) {
-  const h = (new Date(end) - new Date(start)) / 3600000
+  const h = shiftHours(start, end)
+  if (h == null) return '—'
   return (h % 1 === 0 ? h : h.toFixed(1)) + 'h'
 }
 function fmtH(h) { return (h % 1 === 0 ? h : h.toFixed(1)) + 'h' }
@@ -43,7 +45,7 @@ async function checkOT(employeeId, companyId, shiftStart, shiftEnd, weekStartDay
 
   const currentHours = (data || []).reduce((acc, s) => {
     if (!s.start_time || !s.end_time) return acc
-    return acc + (new Date(s.end_time) - new Date(s.start_time)) / 3600000
+    return acc + (shiftHours(s.start_time, s.end_time) || 0)
   }, 0)
   const newShiftHours = (new Date(shiftEnd) - new Date(shiftStart)) / 3600000
   const projectedHours = currentHours + newShiftHours

@@ -6,8 +6,13 @@ import { useAuth } from '../../context/AuthContext'
 import { withLoadTimeout } from '../../lib/withLoadTimeout'
 import { supabase } from '../../lib/supabase'
 import { atLeast } from '../../config/roles'
+import { usePermission } from '../../hooks/usePermission'
 import Icon from '../../components/ui/Icon'
 import { useToast } from '../../components/ui/Toast'
+import { FormField } from '../../components/ui/FormField'
+import { useFieldErrors } from '../../hooks/useFieldErrors'
+import { requireText } from '../../lib/formErrors'
+import { readableError } from '../../lib/dbErrors'
 import { canAddSite, NPS_COMPANY_ID } from '../../lib/plans'
 import UpgradeModal from '../../components/ui/UpgradeModal'
 
@@ -20,18 +25,6 @@ L.Icon.Default.mergeOptions({
 })
 
 const US_STATES = ['AL','AK','AZ','AR','CA','CO','CT','DC','DE','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY']
-
-function friendlyError(err) {
-  const msg = err?.message || ''
-  if (msg.includes('duplicate key') || msg.includes('unique constraint') || msg.includes('already exists')) {
-    if (msg.includes('name')) return 'A site with this name already exists.'
-    return 'This record already exists.'
-  }
-  if (msg.includes('permission denied') || msg.includes('not authorized')) return 'You do not have permission to perform this action.'
-  if (msg.includes('violates not-null') || msg.includes('null value')) return 'Please fill in all required fields.'
-  if (msg.includes('network') || msg.includes('fetch')) return 'Connection error. Please check your internet and try again.'
-  return 'Something went wrong. Please try again.'
-}
 
 const s = {
   page:      { padding:'24px', maxWidth:'1200px', animation:'fadeIn 200ms ease' },
@@ -353,7 +346,7 @@ function SiteFormModal({ site, companyId, onClose, onSaved }) {
   const toast = useToast()
   const [form, setForm]     = useState(site ? { ...EMPTY_FORM, ...site, geofence_radius: site.geofence_radius ?? 150, is_active: site.is_active !== false } : { ...EMPTY_FORM })
   const [saving, setSaving] = useState(false)
-  const [error, setError]   = useState(null)
+  const fe = useFieldErrors()
   const [geocoding, setGeocoding] = useState(false)
   const [geoError, setGeoError]   = useState(null)
   const [mapPos, setMapPos]       = useState({ lat: site?.latitude ? Number(site.latitude) : null, lng: site?.longitude ? Number(site.longitude) : null })
@@ -364,6 +357,7 @@ function SiteFormModal({ site, companyId, onClose, onSaved }) {
     setMapPos({ lat, lng })
     setF('latitude', lat)
     setF('longitude', lng)
+    fe.clear('latitude'); fe.clear('longitude')
   }
 
   async function geocode() {
@@ -379,6 +373,7 @@ function SiteFormModal({ site, companyId, onClose, onSaved }) {
         const lat = parseFloat(data[0].lat)
         const lng = parseFloat(data[0].lon)
         setF('latitude', lat); setF('longitude', lng)
+        fe.clear('latitude'); fe.clear('longitude')
         setMapPos({ lat, lng })
       } else {
         setGeoError('Address not found. Try a more specific address.')
@@ -390,10 +385,15 @@ function SiteFormModal({ site, companyId, onClose, onSaved }) {
   }
 
   async function save() {
-    if (!form.name?.trim())    { setError('Site name is required.'); return }
-    if (!form.address?.trim()) { setError('Street address is required.'); return }
-    if (!form.city?.trim())    { setError('City is required.'); return }
-    setError(null)
+    const lat = form.latitude === '' || form.latitude == null ? null : Number(form.latitude)
+    const lng = form.longitude === '' || form.longitude == null ? null : Number(form.longitude)
+    if (!fe.check({
+      name:    requireText(form.name, 'Enter a site name.'),
+      address: requireText(form.address, 'Enter the street address.'),
+      city:    requireText(form.city, 'Enter the city.'),
+      latitude:  lat != null && !(lat >= -90 && lat <= 90) ? 'Latitude must be a number between -90 and 90.' : null,
+      longitude: lng != null && !(lng >= -180 && lng <= 180) ? 'Longitude must be a number between -180 and 180.' : null,
+    })) return
     setSaving(true)
     try {
       const payload = {
@@ -425,7 +425,7 @@ function SiteFormModal({ site, companyId, onClose, onSaved }) {
       toast('Site saved successfully')
       onSaved()
     } catch(e) {
-      toast(friendlyError(e), 'error')
+      toast(readableError(e, { duplicate:'A site with this name already exists.', fallback:'Could not save this site. Please try again.' }), 'error')
     } finally {
       setSaving(false)
     }
@@ -445,10 +445,9 @@ function SiteFormModal({ site, companyId, onClose, onSaved }) {
         </div>
 
         <div style={s.sectionLbl}>Basic Info</div>
-        <div style={s.fieldFull}>
-          <div style={s.label}>Site Name *</div>
+        <FormField label="Site Name" required labelStyle={s.label} style={{ ...s.fieldFull, marginBottom:'12px' }} {...fe.field('name')}>
           <input style={s.input} value={form.name} onChange={e => setF('name', e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="e.g. Capitol Hill Office Complex" />
-        </div>
+        </FormField>
         <div style={s.fieldFull}>
           <div style={s.label}>Description</div>
           <textarea style={s.textarea} value={form.description} onChange={e => setF('description', e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="Site notes, SOP summary..." />
@@ -456,14 +455,12 @@ function SiteFormModal({ site, companyId, onClose, onSaved }) {
 
         <div style={s.sectionLbl}>Location</div>
         <div style={{ ...s.row3, marginBottom:'8px' }}>
-          <div style={s.field}>
-            <div style={s.label}>Street Address *</div>
+          <FormField label="Street Address" required labelStyle={s.label} style={{ ...s.field, marginBottom:0 }} {...fe.field('address')}>
             <input style={s.input} value={form.address} onChange={e => setF('address', e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="123 Main St" />
-          </div>
-          <div style={s.field}>
-            <div style={s.label}>City *</div>
+          </FormField>
+          <FormField label="City" required labelStyle={s.label} style={{ ...s.field, marginBottom:0 }} {...fe.field('city')}>
             <input style={s.input} value={form.city} onChange={e => setF('city', e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="Washington" />
-          </div>
+          </FormField>
           <div style={s.field}>
             <div style={s.label}>State</div>
             <select style={{ ...s.input, cursor:'pointer' }} value={form.state} onChange={e => setF('state', e.target.value)}>
@@ -476,14 +473,12 @@ function SiteFormModal({ site, companyId, onClose, onSaved }) {
           <input style={s.input} value={form.address_line_2 || ''} onChange={e => setF('address_line_2', e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="Suite 200, Floor 3, Unit B..." />
         </div>
         <div style={{ display:'flex', gap:'12px', alignItems:'flex-end', marginBottom:'12px', flexWrap:'wrap' }}>
-          <div style={{ ...s.field, flex:1 }}>
-            <div style={s.label}>Latitude</div>
+          <FormField label="Latitude" labelStyle={s.label} style={{ ...s.field, flex:1, marginBottom:0 }} {...fe.field('latitude')}>
             <input style={s.input} value={form.latitude} onChange={e => setF('latitude', e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="38.9000" />
-          </div>
-          <div style={{ ...s.field, flex:1 }}>
-            <div style={s.label}>Longitude</div>
+          </FormField>
+          <FormField label="Longitude" labelStyle={s.label} style={{ ...s.field, flex:1, marginBottom:0 }} {...fe.field('longitude')}>
             <input style={s.input} value={form.longitude} onChange={e => setF('longitude', e.target.value)} onFocus={inputF} onBlur={inputB} placeholder="-77.0000" />
-          </div>
+          </FormField>
           <button style={{ ...s.geocodeBtn, marginBottom:'1px' }} onClick={geocode} disabled={geocoding}>
             <Icon name={geocoding ? 'loader' : 'map-pin'} size={12} />
             {geocoding ? 'LOCATING...' : 'GEOCODE'}
@@ -531,9 +526,8 @@ function SiteFormModal({ site, companyId, onClose, onSaved }) {
           </div>
         </div>
 
-        {error && <div style={{ fontSize:'12px', color:'var(--color-danger)', marginBottom:'10px', marginTop:'4px' }}>{error}</div>}
         <div style={{ display:'flex', gap:'10px', marginTop:'24px' }}>
-          <button style={{ ...s.saveBtn, opacity: saving || !form.name.trim() || !form.address?.trim() || !form.city?.trim() ? 0.6 : 1 }} onClick={save} disabled={saving || !form.name.trim() || !form.address?.trim() || !form.city?.trim()}>
+          <button style={{ ...s.saveBtn, opacity: saving ? 0.6 : 1 }} onClick={save} disabled={saving}>
             <Icon name="save" size={14} />{saving ? 'SAVING...' : site ? 'SAVE CHANGES' : 'CREATE SITE'}
           </button>
           <button style={s.ghostBtn} onClick={onClose}>CANCEL</button>
@@ -762,7 +756,9 @@ function cpQrUrl(checkpointId) {
   return `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${data}&color=0d0f14&bgcolor=ffffff`
 }
 
-function SiteCheckpoints({ siteId, companyId, siteName, canEdit }) {
+function SiteCheckpoints({ siteId, companyId, siteName, canEdit: canEditSite }) {
+  const canManageCheckpoints = usePermission('patrol.manage_checkpoints')
+  const canEdit = canEditSite && canManageCheckpoints
   const [checkpoints, setCheckpoints] = useState([])
   const [loading, setLoading]     = useState(true)
   const [adding, setAdding]       = useState(false)

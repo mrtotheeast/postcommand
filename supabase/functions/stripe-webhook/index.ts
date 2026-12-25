@@ -1,21 +1,51 @@
-// Stripe webhook — handles both endpoints registered in the Stripe dashboard:
-//   1. Platform events (PostCommand subscriptions)     → STRIPE_WEBHOOK_SECRET
-//   2. Connect events (companies' own Stripe accounts) → STRIPE_CONNECT_WEBHOOK_SECRET
-// Every event's signature is verified; unsigned/forged requests are rejected.
+// Stripe webhook. Handles both endpoints registered in the Stripe dashboard:
+//   1. Platform events (PostCommand subscriptions)     -> STRIPE_WEBHOOK_SECRET
+//   2. Connect events (companies' own Stripe accounts) -> STRIPE_CONNECT_WEBHOOK_SECRET
+//
+// DEPLOYMENT: Stripe sends no Supabase JWT, so this function must run with JWT
+// verification off. supabase/config.toml must contain:
+//   [functions.stripe-webhook]
+//   verify_jwt = false
+// (or deploy with --no-verify-jwt). Security comes from the Stripe-Signature check.
+//
+// Every request must carry a valid Stripe-Signature (HMAC-SHA256 of
+// "<timestamp>.<raw body>", timestamp within 5 minutes, constant-time compare).
+// Unsigned or forged requests get 400. Each event id is recorded in
+// stripe_event_log; a repeat delivery is acknowledged without re-processing.
 
-import Stripe from 'npm:stripe@14.21.0'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { markPaymentSucceeded, markPaymentFailed } from '../_shared/billing.ts'
+import { safeEqual } from '../_shared/auth.ts'
 
-const stripe = new Stripe(Deno.env.get('STRIPE_SECRET_KEY') || '', { apiVersion: '2023-10-16' })
-const cryptoProvider = Stripe.createSubtleCryptoProvider()
+const TOLERANCE_SECONDS = 300
 
-async function verify(body: string, sig: string): Promise<Stripe.Event | null> {
+async function hmacHex(secret: string, payload: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload))
+  return Array.from(new Uint8Array(sig)).map(b => b.toString(16).padStart(2, '0')).join('')
+}
+
+// Returns the parsed event if the signature matches any configured secret.
+// deno-lint-ignore no-explicit-any
+async function verify(body: string, header: string): Promise<any | null> {
+  if (!header) return null
+  let timestamp = ''
+  const v1: string[] = []
+  for (const part of header.split(',')) {
+    const [k, v] = part.split('=', 2).map(x => x?.trim())
+    if (k === 't') timestamp = v || ''
+    else if (k === 'v1' && v) v1.push(v)
+  }
+  const t = Number(timestamp)
+  if (!timestamp || !Number.isFinite(t) || v1.length === 0) return null
+  if (Math.abs(Math.floor(Date.now() / 1000) - t) > TOLERANCE_SECONDS) return null
+
   const secrets = [Deno.env.get('STRIPE_WEBHOOK_SECRET'), Deno.env.get('STRIPE_CONNECT_WEBHOOK_SECRET')].filter(Boolean) as string[]
   for (const secret of secrets) {
-    try {
-      return await stripe.webhooks.constructEventAsync(body, sig, secret, undefined, cryptoProvider)
-    } catch { /* try next secret */ }
+    const expected = await hmacHex(secret, `${timestamp}.${body}`)
+    if (v1.some(sig => safeEqual(sig, expected))) {
+      try { return JSON.parse(body) } catch { return null }
+    }
   }
   return null
 }
@@ -26,8 +56,16 @@ Deno.serve(async (req) => {
   const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!)
 
   const event = await verify(body, sig)
-  if (!event) return new Response(JSON.stringify({ error: 'Invalid signature' }), { status: 400 })
+  if (!event?.id) return new Response(JSON.stringify({ error: 'Invalid signature' }), { status: 400 })
 
+  // Dedupe: record the event id first; a repeat delivery is acknowledged and skipped.
+  const { error: logErr } = await supabase.from('stripe_event_log').insert({ id: event.id, event_type: event.type })
+  if (logErr) {
+    if (logErr.code === '23505') return new Response(JSON.stringify({ received: true, duplicate: true }), { headers: { 'Content-Type': 'application/json' } })
+    return new Response(JSON.stringify({ error: 'Could not record event' }), { status: 500 })
+  }
+
+  // deno-lint-ignore no-explicit-any
   const obj: any = event.data?.object
   const companyId = obj?.metadata?.company_id
 
@@ -140,7 +178,10 @@ Deno.serve(async (req) => {
       }
     }
   } catch (err) {
-    return new Response(JSON.stringify({ error: (err as Error).message }), { status: 500 })
+    // Processing failed: forget the event so Stripe's retry is processed.
+    await supabase.from('stripe_event_log').delete().eq('id', event.id)
+    console.error('[stripe-webhook] handler failed:', (err as Error).message)
+    return new Response(JSON.stringify({ error: 'Handler failed' }), { status: 500 })
   }
 
   return new Response(JSON.stringify({ received: true }), { headers: { 'Content-Type': 'application/json' } })

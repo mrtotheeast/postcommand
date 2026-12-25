@@ -7,6 +7,8 @@ import Icon from '../../components/ui/Icon'
 import { MapContainer, TileLayer, Marker, Circle, Popup } from 'react-leaflet'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { SignedLink } from '../../lib/storageFiles'
+import { SiteCombobox } from '../../components/ui/Combobox'
 
 delete L.Icon.Default.prototype._getIconUrl
 L.Icon.Default.mergeOptions({
@@ -489,10 +491,7 @@ function ServiceRequestsTab({ companyId, profile, sites }) {
               <select style={{...inp,cursor:'pointer'}} value={form.priority} onChange={e=>setForm(p=>({...p,priority:e.target.value}))}>{SR_PRIORITY.map(p=><option key={p}>{p}</option>)}</select>
             </div>
             <div><div style={{ fontSize:'11px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'5px' }}>Site (optional)</div>
-              <select style={{...inp,cursor:'pointer'}} value={form.site_id} onChange={e=>setForm(p=>({...p,site_id:e.target.value}))}>
-                <option value="">Any / Not site-specific</option>
-                {(sites||[]).map(sv=><option key={sv.id} value={sv.id}>{sv.name}</option>)}
-              </select>
+              <SiteCombobox sites={sites||[]} value={form.site_id} onChange={v=>setForm(p=>({...p,site_id:v}))} placeholder="Any / not site-specific" aria-label="Site"/>
             </div>
             <div><div style={{ fontSize:'11px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', marginBottom:'5px' }}>Preferred Date</div>
               <input type="date" style={inp} value={form.preferred_date} onChange={e=>setForm(p=>({...p,preferred_date:e.target.value}))} onFocus={foc} onBlur={blr}/>
@@ -770,11 +769,12 @@ function InvoicesTab({ companyId, profile }) {
                   {inv.status?.toUpperCase()}
                 </span>
                 {inv.pdf_url ? (
-                  <a href={inv.pdf_url} target="_blank" rel="noopener noreferrer"
+                  // pdf_url is a storage path in the private 'invoices' bucket; open it through a signed URL.
+                  <SignedLink bucket="invoices" path={inv.pdf_url}
                     onClick={() => { supabase.from('invoice_view_log').insert({ invoice_id:inv.id, company_id:profile.company_id, viewed_by_email:profile.email, client_contact_id:contactId, viewed_at:new Date().toISOString() }).then(()=>{},()=>{}) }}
-                    style={{ display:'inline-flex', alignItems:'center', gap:'6px', padding:'6px 14px', background:'var(--accent)', color:'var(--text-inverse)', borderRadius:'var(--radius-sm)', fontSize:'11px', fontFamily:'var(--font-condensed)', fontWeight:700, letterSpacing:'1px', textDecoration:'none', flexShrink:0 }}>
+                    style={{ display:'inline-flex', alignItems:'center', gap:'6px', padding:'6px 14px', background:'var(--accent)', color:'var(--text-inverse)', borderRadius:'var(--radius-sm)', fontSize:'11px', fontFamily:'var(--font-condensed)', fontWeight:700, letterSpacing:'1px', textDecoration:'none', flexShrink:0, border:'none' }}>
                     <Icon name="external-link" size={12}/>VIEW PDF
-                  </a>
+                  </SignedLink>
                 ) : (
                   <div style={{ width:'85px' }}/>
                 )}

@@ -1,5 +1,7 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { hasCronSecret } from '../_shared/auth.ts'
+import { invoiceSendRefusal } from '../_shared/invoiceRules.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -12,6 +14,8 @@ const corsHeaders = {
 
 serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
+  // Scheduled job: only callers holding the x-cron-secret header (env CRON_SECRET).
+  if (!hasCronSecret(req)) return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: { 'Content-Type': 'application/json' } })
 
   try {
     const supabase = createClient(
@@ -39,9 +43,14 @@ serve(async (req) => {
 
     let sent = 0
     let failed = 0
+    let skipped = 0
 
     for (const invoice of invoices) {
       try {
+        // send-email refuses these too; skip them here so they are not retried
+        // as failures. They stay scheduled until someone adds lines.
+        const refusal = await invoiceSendRefusal(supabase, invoice)
+        if (refusal) { skipped++; continue }
         // Call send-email function
         const emailRes = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/send-email`, {
           method: 'POST',
@@ -82,7 +91,7 @@ serve(async (req) => {
       }
     }
 
-    return new Response(JSON.stringify({ processed: invoices.length, sent, failed }), {
+    return new Response(JSON.stringify({ processed: invoices.length, sent, failed, skipped }), {
       status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' }
     })
 

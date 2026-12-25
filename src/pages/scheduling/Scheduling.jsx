@@ -2,12 +2,27 @@ import { useState, useEffect, useMemo } from 'react'
 import { useAuth } from '../../context/AuthContext'
 import { supabase } from '../../lib/supabase'
 import { withLoadTimeout } from '../../lib/withLoadTimeout'
-import { ROLE_LABELS, atLeast } from '../../config/roles'
+import { ROLE_LABELS, atLeast, outranks } from '../../config/roles'
+import { readableError } from '../../lib/dbErrors'
+import { FormField } from '../../components/ui/FormField'
+import { useFieldErrors } from '../../hooks/useFieldErrors'
+import { requireText } from '../../lib/formErrors'
+import { buildShiftTimes, shiftFormTimes, shiftHours, dateKey } from '../../lib/shiftTime'
 import Icon from '../../components/ui/Icon'
-import { emailSchedulePublished } from '../../lib/email'
+import { emailSchedulePublished, emailScheduleUpdated } from '../../lib/email'
 import { useToast } from '../../components/ui/Toast'
+import { EmployeeCombobox, SiteCombobox } from '../../components/ui/Combobox'
 
 const DAYS_SHORT = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
+
+// The database allows shift writes only for an assignee the writer outranks. An
+// RLS-blocked insert errors (42501); a blocked update/delete changes 0 rows.
+const SHIFT_RANK_MESSAGE = 'You can only create or change shifts for people you outrank.'
+const RANK_REJECTION = { code: '42501', message: SHIFT_RANK_MESSAGE }
+function shiftWriteError(err, fallback) {
+  if (err?.code === '42501') return SHIFT_RANK_MESSAGE
+  return readableError(err, { fallback })
+}
 const STATUS_STYLES = {
   draft:     { bg:'rgba(130,130,130,0.15)', color:'#8899aa', label:'Draft' },
   published: { bg:'rgba(91,159,224,0.15)',  color:'#5b9fe0', label:'Published' },
@@ -26,7 +41,7 @@ function fmtDate(d){ return d.toLocaleDateString('en-US',{month:'short',day:'num
 
 // ── OT Helper ─────────────────────────────────────────────────────────────────
 
-async function checkOT(employeeId, companyId, shiftStart, shiftEnd, weekStartDay, otThreshold) {
+async function checkOT(employeeId, companyId, shiftStart, shiftEnd, weekStartDay, otThreshold, excludeShiftId = null) {
   const shiftDate = new Date(shiftStart)
   const daysBack = (shiftDate.getDay() - weekStartDay + 7) % 7
   const weekStart = new Date(shiftDate)
@@ -37,16 +52,16 @@ async function checkOT(employeeId, companyId, shiftStart, shiftEnd, weekStartDay
 
   const { data } = await supabase
     .from('shift')
-    .select('start_time,end_time')
+    .select('id,start_time,end_time')
     .eq('company_id', companyId)
     .eq('employee_id', employeeId)
     .neq('status', 'cancelled')
     .gte('start_time', weekStart.toISOString())
     .lt('start_time', weekEnd.toISOString())
 
-  const currentHours = (data || []).reduce((acc, s) => {
+  const currentHours = (data || []).filter(s => s.id !== excludeShiftId).reduce((acc, s) => {
     if (!s.start_time || !s.end_time) return acc
-    return acc + (new Date(s.end_time) - new Date(s.start_time)) / 3600000
+    return acc + (shiftHours(s.start_time, s.end_time) || 0)
   }, 0)
 
   const newShiftHours = (new Date(shiftEnd) - new Date(shiftStart)) / 3600000
@@ -118,6 +133,32 @@ function signInStatus(emp) {
   return emp.invitation_status === 'sent' ? 'Invite pending' : 'Not invited'
 }
 
+// Push and email the shift's assignee about a published shift (updated=true after an
+// edit). Employees who have not signed in yet are skipped, as on publish.
+async function notifyShiftAssignee(companyId, shift, updated = false) {
+  if (!shift?.employee_id) return
+  const { data: emp } = await supabase.from('employee').select('first_name,email,invitation_status,has_app_access').eq('id', shift.employee_id).maybeSingle()
+  if (!emp || signInStatus(emp)) return
+  const day = new Date(shift.start_time).toLocaleDateString('en-US', { weekday:'long', month:'long', day:'numeric' })
+  supabase.functions.invoke('send-push', {
+    body: updated
+      ? { company_id: companyId, type: 'shift_updated', title: 'Shift Updated', body: `Your shift on ${day} was updated`, target_employee_id: shift.employee_id }
+      : { company_id: companyId, type: 'shift_published', title: 'New Shift Published', body: 'A shift has been assigned to you', target_employee_id: shift.employee_id },
+  }).catch(() => {})
+  if (emp.email) {
+    const args = { to: emp.email, firstName: emp.first_name, shiftCount: 1, period: day }
+    if (updated) emailScheduleUpdated(args); else emailSchedulePublished(args)
+  }
+}
+
+// Fields whose change is worth telling the assignee about.
+function shiftChangedForAssignee(before, after) {
+  const t = v => (v ? new Date(v).getTime() : null)
+  return before.employee_id !== after.employee_id || before.site_id !== after.site_id
+    || t(before.start_time) !== t(after.start_time) || t(before.end_time) !== t(after.end_time)
+    || (before.role || null) !== (after.role || null) || !!before.is_armed !== !!after.is_armed
+}
+
 export default function Scheduling() {
   const { profile } = useAuth()
   const toast = useToast()
@@ -138,11 +179,15 @@ export default function Scheduling() {
   const [selSites, setSelSites]         = useState(new Set())
   const [otSettings, setOtSettings]     = useState(null)
   const [copyShift, setCopyShift]        = useState(null)
+  const [editingShift, setEditingShift]  = useState(null)
 
   const canCreate  = atLeast(profile?.role, 'sergeant')
   const canApprove = atLeast(profile?.role, 'lieutenant')
   const canPublish = atLeast(profile?.role, 'lieutenant')
   const isOfficer  = ['officer','corporal'].includes(profile?.role)
+  // Only people this user outranks can be scheduled by them (enforced by the database on the real role).
+  const assignable  = useMemo(() => employees.filter(e => outranks(profile?.role, e.role)), [employees, profile?.role])
+  const canAssignId = id => assignable.some(e => e.id === id)
 
   useEffect(() => {
     const h = () => setIsMobile(window.innerWidth < 640)
@@ -337,6 +382,7 @@ export default function Scheduling() {
                 sites={sites}
                 today={today}
                 canCreate={canCreate}
+                canAssignId={canAssignId}
                 onSelectShift={setSelected}
                 onCellClick={(emp, date) => setShowCreate({ prefillEmp: emp.id, prefillDate: date })}
                 siteName={siteName}
@@ -355,38 +401,45 @@ export default function Scheduling() {
           companyId={profile.company_id}
           empName={empName}
           siteName={siteName}
-          canApprove={canApprove}
-          canPublish={canPublish}
-          canCreate={canCreate}
+          canApprove={canApprove && canAssignId(selected.employee_id)}
+          canPublish={canPublish && canAssignId(selected.employee_id)}
+          canCreate={canCreate && canAssignId(selected.employee_id)}
           onClose={() => setSelected(null)}
           onStatusChange={async (id, status) => {
             try {
-              const { error } = await supabase.from('shift').update({status,...(status==='published'?{published_at:new Date().toISOString()}:{})}).eq('id',id).eq('company_id',profile.company_id)
+              const { data: updated, error } = await supabase.from('shift').update({status,...(status==='published'?{published_at:new Date().toISOString()}:{})}).eq('id',id).eq('company_id',profile.company_id).select('id')
               if (error) throw error
+              if (!updated?.length) throw RANK_REJECTION
               if (status === 'published') {
                 toast('Schedule published')
                 const shift = shifts.find(s => s.id === id)
-                // Skip notifications for employees who have not signed in yet.
-                const assignee = shift && employees.find(e => e.id === shift.employee_id)
-                if (shift && !(assignee && signInStatus(assignee))) {
-                  supabase.functions.invoke('send-push', {
-                    body: { company_id: profile.company_id, type: 'shift_published', title: 'New Shift Published', body: 'A shift has been assigned to you', target_employee_id: shift.employee_id }
-                  }).catch(() => {})
-                  const {data:emp} = await supabase.from('employee').select('first_name,email,invitation_status,has_app_access').eq('id',shift.employee_id).single()
-                  if (emp?.email && !signInStatus(emp)) emailSchedulePublished({ to:emp.email, firstName:emp.first_name, shiftCount:1, period:new Date(shift.start_time).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric'}) })
-                }
+                if (shift) await notifyShiftAssignee(profile.company_id, shift)
               }
               setSelected(null); loadAll()
             } catch(e) {
-              toast(e?.message || 'Failed to update shift', 'error')
+              toast(shiftWriteError(e, 'Failed to update shift'), 'error')
             }
           }}
           onDeleted={() => { setSelected(null); loadAll() }}
+          onEdit={(sh) => { setSelected(null); setEditingShift(sh) }}
+        />
+      )}
+      {editingShift && (
+        <CreateShiftModal
+          editShift={editingShift}
+          employees={assignable}
+          sites={sites}
+          companyId={profile.company_id}
+          createdBy={creatorEmpId}
+          onClose={() => setEditingShift(null)}
+          onSaved={() => { setEditingShift(null); loadAll() }}
+          onRefresh={loadAll}
+          otSettings={otSettings}
         />
       )}
       {showCreate && (
         <CreateShiftModal
-          employees={employees}
+          employees={assignable}
           sites={sites}
           companyId={profile.company_id}
           createdBy={creatorEmpId}
@@ -401,7 +454,7 @@ export default function Scheduling() {
       )}
       {showAutoAssign && (
         <AutoAssignModal
-          employees={employees}
+          employees={assignable}
           sites={sites}
           shifts={shifts}
           companyId={profile.company_id}
@@ -513,7 +566,7 @@ function FilterSidebar({ positions, sites, activeSiteIds, selPositions, selSites
 
 const EMP_COL = 224
 
-function StaffingGrid({ dates, employees, allEmployees, shifts, sites, today, canCreate, onSelectShift, onCellClick, siteName, viewWeeks, onCopyShift }) {
+function StaffingGrid({ dates, employees, allEmployees, shifts, sites, today, canCreate, canAssignId, onSelectShift, onCellClick, siteName, viewWeeks, onCopyShift }) {
   const dayColMin = viewWeeks === 1 ? 140 : viewWeeks === 2 ? 110 : 84
 
   function getEmpDayShifts(empId, date) {
@@ -526,7 +579,7 @@ function StaffingGrid({ dates, employees, allEmployees, shifts, sites, today, ca
   function getEmpPeriodHours(empId) {
     return shifts.filter(s => s.employee_id === empId && s.status !== 'cancelled').reduce((acc, s) => {
       if (!s.start_time || !s.end_time) return acc
-      return acc + (new Date(s.end_time) - new Date(s.start_time)) / 3600000
+      return acc + (shiftHours(s.start_time, s.end_time) || 0)
     }, 0)
   }
 
@@ -537,13 +590,13 @@ function StaffingGrid({ dates, employees, allEmployees, shifts, sites, today, ca
   function getDayHours(date) {
     return shifts.filter(s => s.status !== 'cancelled' && isSameDay(new Date(s.start_time), date)).reduce((acc, s) => {
       if (!s.start_time || !s.end_time) return acc
-      return acc + (new Date(s.end_time) - new Date(s.start_time)) / 3600000
+      return acc + (shiftHours(s.start_time, s.end_time) || 0)
     }, 0)
   }
 
   const totalPeriodHours = shifts.filter(s => s.status !== 'cancelled').reduce((acc, s) => {
     if (!s.start_time || !s.end_time) return acc
-    return acc + (new Date(s.end_time) - new Date(s.start_time)) / 3600000
+    return acc + (shiftHours(s.start_time, s.end_time) || 0)
   }, 0)
 
   const ini = (emp) => `${emp.first_name?.[0]||''}${emp.last_name?.[0]||''}`.toUpperCase()
@@ -626,7 +679,7 @@ function StaffingGrid({ dates, employees, allEmployees, shifts, sites, today, ca
                 {dates.map((d, di) => {
                   const dayShifts = getEmpDayShifts(emp.id, d)
                   const isToday = isSameDay(d, today)
-                  const canClick = canCreate && dayShifts.length === 0
+                  const canClick = canCreate && dayShifts.length === 0 && canAssignId(emp.id)
                   return (
                     <td key={di}
                       style={{borderLeft:'1px solid var(--border)', borderBottom:'1px solid var(--border)', padding:'4px', verticalAlign:'top', background: isToday ? 'rgba(201,162,39,0.025)' : 'var(--bg-card)', minWidth:`${dayColMin}px`, cursor: canClick ? 'pointer' : 'default', transition:'background 80ms'}}
@@ -638,7 +691,7 @@ function StaffingGrid({ dates, employees, allEmployees, shifts, sites, today, ca
                         <div style={{minHeight:'48px', display:'flex', alignItems:'center', justifyContent:'center', color:'var(--accent)', fontSize:'20px', opacity:0.15, pointerEvents:'none'}}>+</div>
                       )}
                       {dayShifts.map(s => (
-                        <ShiftBlock key={s.id} shift={s} siteName={siteName} onClick={e => { e.stopPropagation(); onSelectShift(s) }} onCopy={canCreate?onCopyShift:null}/>
+                        <ShiftBlock key={s.id} shift={s} siteName={siteName} onClick={e => { e.stopPropagation(); onSelectShift(s) }} onCopy={canCreate && canAssignId(s.employee_id) ? onCopyShift : null}/>
                       ))}
                     </td>
                   )
@@ -712,7 +765,7 @@ function ShiftBlock({ shift, siteName, onClick, onCopy }) {
 
 // ── Shift Detail ──────────────────────────────────────────────────────────────
 
-function ShiftDetail({shift,companyId,empName,siteName,canApprove,canPublish,canCreate,onClose,onStatusChange,onDeleted}){
+function ShiftDetail({shift,companyId,empName,siteName,canApprove,canPublish,canCreate,onClose,onStatusChange,onDeleted,onEdit}){
   const ss=STATUS_STYLES[shift.status]||STATUS_STYLES.draft
   const [conf,setConf]=useState(false)
   const [deleting,setDeleting]=useState(false)
@@ -721,17 +774,19 @@ function ShiftDetail({shift,companyId,empName,siteName,canApprove,canPublish,can
     e.stopPropagation()
     setDeleting(true)
     try {
-      const { error } = await supabase.from('shift').delete().eq('id', shift.id).eq('company_id', companyId)
+      const { data: deleted, error } = await supabase.from('shift').delete().eq('id', shift.id).eq('company_id', companyId).select('id')
       if (error) throw error
+      if (!deleted?.length) throw RANK_REJECTION
       toast('Shift deleted')
       onDeleted?.()
     } catch(err) {
-      toast(err?.message || 'Failed to delete shift','error')
+      toast(shiftWriteError(err, 'Failed to delete shift'),'error')
     } finally {
       setDeleting(false)
     }
   }
-  const dur=shift.start_time&&shift.end_time?((new Date(shift.end_time)-new Date(shift.start_time))/3600000).toFixed(1)+'h':'—'
+  const durH=shiftHours(shift.start_time,shift.end_time)
+  const dur=durH!=null?durH.toFixed(1)+'h':(shift.start_time&&shift.end_time?'Check times: the end is not after the start':'—')
   return <>
     <div onClick={onClose} style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:100,backdropFilter:'blur(2px)'}}/>
     <div style={{position:'fixed',top:0,right:0,bottom:0,width:'min(380px,100vw)',background:'var(--bg-surface)',borderLeft:'1px solid var(--border)',zIndex:101,display:'flex',flexDirection:'column'}}>
@@ -749,6 +804,7 @@ function ShiftDetail({shift,companyId,empName,siteName,canApprove,canPublish,can
         {shift.notes&&<SD title="Notes"><p style={{fontSize:'13px',color:'var(--text-secondary)',lineHeight:1.5,margin:0}}>{shift.notes}</p></SD>}
       </div>
       <div style={{padding:'16px 20px',borderTop:'1px solid var(--border)',display:'flex',flexDirection:'column',gap:'8px',flexShrink:0}}>
+        {(shift.status==='draft'||shift.status==='published')&&canCreate&&onEdit&&<button onClick={()=>onEdit(shift)} style={{height:'44px',background:'transparent',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-md)',color:'var(--accent)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',gap:'8px'}}><Icon name="edit-2" size={14}/>EDIT SHIFT</button>}
         {shift.status==='draft'&&canApprove&&<button onClick={()=>onStatusChange(shift.id,'approved')} style={{height:'44px',background:'var(--color-success-bg)',border:'1px solid rgba(58,170,106,0.3)',borderRadius:'var(--radius-md)',color:'var(--color-success)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',gap:'8px'}}><Icon name="check" size={15}/>APPROVE SHIFT</button>}
         {shift.status==='approved'&&canPublish&&<button onClick={()=>onStatusChange(shift.id,'published')} style={{height:'44px',background:'var(--accent-bg)',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-md)',color:'var(--accent)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',gap:'8px'}}><Icon name="eye" size={15}/>PUBLISH TO OFFICERS</button>}
         {canCreate&&shift.status!=='cancelled'&&(conf?
@@ -765,13 +821,23 @@ function ShiftDetail({shift,companyId,empName,siteName,canApprove,canPublish,can
 
 // ── Create Shift Modal ────────────────────────────────────────────────────────
 
-function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,prefillDate,prefillSiteId,onClose,onSaved,onRefresh,otSettings}){
+// Start and end for a shift form. An end time earlier than the start means the
+// shift ends the next day (overnight). Equal times are not a valid shift.
+// Full start/end timestamps; overnight ends the next day (DST-safe). See lib/shiftTime.
+function shiftTimes(form){ return buildShiftTimes(form) }
+
+// Create a shift, or edit one when editShift is given (same fields and validation).
+function shiftToForm(shift){
+  return {employee_id:shift.employee_id||'',site_id:shift.site_id||'',...shiftFormTimes(shift),role:shift.role||'officer',is_armed:!!shift.is_armed,notes:shift.notes||''}
+}
+function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,prefillDate,prefillSiteId,onClose,onSaved,onRefresh,otSettings,editShift=null}){
   const toast = useToast()
-  const today=new Date().toISOString().split('T')[0]
-  const prefillDateStr = prefillDate ? prefillDate.toISOString().split('T')[0] : today
-  const [form,setForm]=useState({employee_id:prefillEmpId||'',site_id:prefillSiteId||'',date:prefillDateStr,sh:'08',sm:'00',eh:'16',em:'00',role:'officer',is_armed:false,notes:''})
+  const today=dateKey(new Date())
+  const prefillDateStr = prefillDate ? dateKey(prefillDate) : today
+  const [form,setForm]=useState(()=>editShift?shiftToForm(editShift):{employee_id:prefillEmpId||'',site_id:prefillSiteId||'',date:prefillDateStr,sh:'08',sm:'00',eh:'16',em:'00',role:'officer',is_armed:false,notes:''})
   const [saving,setSaving]=useState(false)
   const [error,setError]=useState(null)
+  const fe=useFieldErrors()
   const [conflict,setConflict]=useState(null)
   const [otPending,setOtPending]=useState(null)
   const [addAnotherMode,setAddAnotherMode]=useState(false)
@@ -779,10 +845,12 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
 
   useEffect(()=>{
     if(!form.employee_id||!form.date){setConflict(null);return}
-    const start=new Date(form.date+'T'+form.sh+':'+form.sm+':00')
-    const end=new Date(form.date+'T'+form.eh+':'+form.em+':00')
-    if(end<=start){setConflict(null);return}
-    supabase.from('shift').select('id,start_time,end_time,site_id').eq('company_id',companyId).eq('employee_id',form.employee_id).neq('status','cancelled').gte('start_time',new Date(form.date+'T00:00:00').toISOString()).lte('start_time',new Date(form.date+'T23:59:59').toISOString())
+    const {start,end,same}=shiftTimes(form)
+    if(same||isNaN(start.getTime())){setConflict(null);return}
+    // Any shift that overlaps, including one that started the evening before (overnight).
+    let q=supabase.from('shift').select('id,start_time,end_time,site_id').eq('company_id',companyId).eq('employee_id',form.employee_id).neq('status','cancelled')
+    if(editShift) q=q.neq('id',editShift.id)
+    q.gte('start_time',new Date(start.getTime()-24*3600*1000).toISOString()).lt('start_time',end.toISOString())
       .then(({data})=>{
         const ov=(data||[]).find(s=>{ const sS=new Date(s.start_time),sE=new Date(s.end_time); return start<sE&&end>sS })
         if(ov){ const site=sites.find(s=>s.id===ov.site_id); setConflict({siteName:site?.name||'another site',startTime:new Date(ov.start_time).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'}),endTime:new Date(ov.end_time).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'})}) }
@@ -791,18 +859,22 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
   },[form.employee_id,form.date,form.sh,form.sm,form.eh,form.em])
 
   async function handleSave(){
-    if(!form.employee_id||!form.site_id||!form.date){setError('Employee, site, and date are required.');return}
-    setSaving(true);setError(null)
+    setError(null)
     // Compute start/end once here so doSave always uses the date that was
     // visible when the user clicked Save — avoids any stale-closure mismatch
     // when the component re-renders between the date change and the save.
-    const start=new Date(form.date+'T'+form.sh+':'+form.sm+':00')
-    const end=new Date(form.date+'T'+form.eh+':'+form.em+':00')
-    if(isNaN(start.getTime())||isNaN(end.getTime())){setError('Invalid date or time.');setSaving(false);return}
-    if(end<=start){setError('End time must be after start time.');setSaving(false);return}
+    const {start,end,same}=form.date?shiftTimes(form):{start:new Date(NaN),end:new Date(NaN),same:false}
+    const badDate=!!form.date&&(isNaN(start.getTime())||isNaN(end.getTime()))
+    if(!fe.check({
+      employee_id:requireText(form.employee_id,'Choose an employee.'),
+      site_id:requireText(form.site_id,'Choose a site.'),
+      date:requireText(form.date,'Choose a date.')||(badDate?'Enter a valid date.':null),
+      end_time:form.date&&!badDate&&same?'The end time cannot be the same as the start time.':null,
+    }))return
+    setSaving(true)
     if(otSettings?.ot_weekly_hours && otSettings?.ot_week_start!==undefined && form.employee_id){
       try{
-        const otResult=await checkOT(form.employee_id,companyId,start,end,otSettings.ot_week_start,otSettings.ot_weekly_hours)
+        const otResult=await checkOT(form.employee_id,companyId,start,end,otSettings.ot_week_start,otSettings.ot_weekly_hours,editShift?.id||null)
         if(otResult.wouldExceed){setSaving(false);setOtPending({result:otResult,start,end});return}
       }catch{setSaving(false);return}
     }
@@ -811,6 +883,24 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
   async function doSave(logOT,otResult,start,end){
     setSaving(true)
     try{
+      if(editShift){
+        // Status is kept. A blocked update (RLS) changes 0 rows, so check one came back.
+        const changes={employee_id:form.employee_id,site_id:form.site_id,start_time:start.toISOString(),end_time:end.toISOString(),role:form.role,is_armed:form.is_armed,notes:form.notes||null}
+        const{data:updated,error:upErr}=await supabase.from('shift').update(changes).eq('id',editShift.id).eq('company_id',companyId).select('id')
+        if(upErr) throw upErr
+        if(!updated?.length) throw RANK_REJECTION
+        // A published shift that changed in a way the assignee cares about: tell them.
+        const after={...editShift,...changes}
+        if(editShift.status==='published'&&shiftChangedForAssignee(editShift,after)) notifyShiftAssignee(companyId,after,true).catch(()=>{})
+        if(logOT&&otResult){
+          try{
+            await supabase.from('ot_override_log').insert({company_id:companyId,employee_id:form.employee_id,shift_id:editShift.id,week_start_date:otResult.weekStartDate,projected_hours:otResult.projectedHours,ot_threshold:otSettings.ot_weekly_hours,ot_hours:otResult.otHours,approved_by_employee_id:createdBy})
+          }catch{}
+        }
+        toast('Shift updated')
+        onSaved()
+        return
+      }
       const payload={company_id:companyId,employee_id:form.employee_id,site_id:form.site_id,start_time:start.toISOString(),end_time:end.toISOString(),role:form.role,is_armed:form.is_armed,notes:form.notes||null,status:'draft',created_by:createdBy}
       // Only request the returned id when we need it for the override log — avoids SELECT RLS issues on plain saves
       const q=logOT?supabase.from('shift').insert(payload).select('id').single():supabase.from('shift').insert(payload)
@@ -825,31 +915,32 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
       setAddAnotherMode(true)
       onRefresh?.()
     }catch(err){
-      setError(err?.message||'Failed to save shift.')
+      setError(shiftWriteError(err, 'Failed to save shift.'))
     } finally {
       setSaving(false)
     }
   }
   const hrs=Array.from({length:24},(_,i)=>String(i).padStart(2,'0'))
-  const mins=['00','15','30','45']
+  // Quarter hours, plus an edited shift's own minutes if they are not on the quarter.
+  const mins=[...new Set(['00','15','30','45',form.sm,form.em])].sort()
   const inp={width:'100%',padding:'10px 12px',background:'var(--bg-input)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',color:'var(--text-primary)',fontSize:'13px',outline:'none',boxSizing:'border-box',height:'44px'}
   const lbl={fontSize:'11px',color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'1px',fontFamily:'var(--font-condensed)',display:'block',marginBottom:'6px'}
   return <>
     <div onClick={onClose} style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.6)',zIndex:200,backdropFilter:'blur(2px)'}}/>
     <div style={{position:'fixed',top:'50%',left:'50%',transform:'translate(-50%,-50%)',width:'min(480px,95vw)',background:'var(--bg-surface)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-lg)',zIndex:201,display:'flex',flexDirection:'column',maxHeight:'90vh',boxShadow:'var(--shadow-modal)'}}>
       <div style={{padding:'18px 24px',borderBottom:'1px solid var(--border)',display:'flex',alignItems:'center',justifyContent:'space-between',flexShrink:0}}>
-        <div style={{fontFamily:'var(--font-display)',fontSize:'18px',letterSpacing:'2px',color:'var(--text-primary)'}}>CREATE SHIFT</div>
+        <div style={{fontFamily:'var(--font-display)',fontSize:'18px',letterSpacing:'2px',color:'var(--text-primary)'}}>{editShift?'EDIT SHIFT':'CREATE SHIFT'}</div>
         <button onClick={onClose} style={{background:'transparent',border:'none',color:'var(--text-muted)',cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',minHeight:'44px',minWidth:'44px'}}><Icon name="x" size={18}/></button>
       </div>
       <div style={{flex:1,overflowY:'auto',padding:'20px 24px',display:'flex',flexDirection:'column',gap:'14px'}}>
         {error&&<div style={{background:'var(--color-danger-bg)',border:'1px solid rgba(224,85,85,0.3)',borderRadius:'var(--radius-md)',padding:'10px 14px',fontSize:'13px',color:'var(--color-danger)'}}>{error}</div>}
         {conflict&&<div style={{background:'var(--color-warning-bg)',border:'1px solid rgba(232,148,58,0.3)',borderRadius:'var(--radius-md)',padding:'10px 14px',fontSize:'13px',color:'var(--color-warning)',display:'flex',alignItems:'flex-start',gap:'8px'}}><Icon name="alert-triangle" size={15} color="var(--color-warning)"/><div><strong>Scheduling conflict:</strong> This officer already has a shift at {conflict.siteName} from {conflict.startTime} – {conflict.endTime} on this date.</div></div>}
-        <div><label style={lbl}>Employee *</label><select value={form.employee_id} onChange={e=>set('employee_id',e.target.value)} style={inp}><option value="">Select employee...</option>{employees.map(e=><option key={e.id} value={e.id}>{e.last_name}, {e.first_name}{e.position_title?' — '+e.position_title:''}</option>)}</select></div>
-        <div><label style={lbl}>Site *</label><select value={form.site_id} onChange={e=>set('site_id',e.target.value)} style={inp}><option value="">Select site...</option>{sites.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
-        <div><label style={lbl}>Date *</label><input type="date" value={form.date} onChange={e=>set('date',e.target.value)} style={inp}/></div>
+        <FormField label="Employee" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('employee_id')}><EmployeeCombobox employees={employees} value={form.employee_id} onChange={v=>set('employee_id',v)} placeholder="Select employee..." aria-label="Employee"/></FormField>
+        <FormField label="Site" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('site_id')}><SiteCombobox sites={sites} value={form.site_id} onChange={v=>set('site_id',v)} placeholder="Select site..." aria-label="Site"/></FormField>
+        <FormField label="Date" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('date')}><input type="date" value={form.date} onChange={e=>set('date',e.target.value)} style={inp}/></FormField>
         <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'12px'}}>
-          <div><label style={lbl}>Start Time</label><div style={{display:'flex',gap:'6px'}}><select value={form.sh} onChange={e=>set('sh',e.target.value)} style={{...inp,flex:1}}>{hrs.map(h=><option key={h} value={h}>{h}</option>)}</select><select value={form.sm} onChange={e=>set('sm',e.target.value)} style={{...inp,flex:1}}>{mins.map(m=><option key={m} value={m}>{m}</option>)}</select></div></div>
-          <div><label style={lbl}>End Time</label><div style={{display:'flex',gap:'6px'}}><select value={form.eh} onChange={e=>set('eh',e.target.value)} style={{...inp,flex:1}}>{hrs.map(h=><option key={h} value={h}>{h}</option>)}</select><select value={form.em} onChange={e=>set('em',e.target.value)} style={{...inp,flex:1}}>{mins.map(m=><option key={m} value={m}>{m}</option>)}</select></div></div>
+          <div><label style={lbl}>Start Time</label><div style={{display:'flex',gap:'6px'}}><select value={form.sh} onChange={e=>{fe.clear('end_time');set('sh',e.target.value)}} style={{...inp,flex:1}}>{hrs.map(h=><option key={h} value={h}>{h}</option>)}</select><select value={form.sm} onChange={e=>{fe.clear('end_time');set('sm',e.target.value)}} style={{...inp,flex:1}}>{mins.map(m=><option key={m} value={m}>{m}</option>)}</select></div></div>
+          <FormField label={<>End Time{form.date&&shiftTimes(form).overnight&&<span style={{marginLeft:'6px',color:'var(--accent)',textTransform:'none',letterSpacing:0,fontWeight:700}}>ends next day</span>}</>} labelStyle={lbl} style={{marginBottom:0}} {...fe.field('end_time')}><div style={{display:'flex',gap:'6px'}}><select value={form.eh} onChange={e=>{fe.clear('end_time');set('eh',e.target.value)}} style={{...inp,flex:1,...(fe.errors.end_time?{borderColor:'var(--color-danger)',boxShadow:'0 0 0 1px var(--color-danger)'}:{})}}>{hrs.map(h=><option key={h} value={h}>{h}</option>)}</select><select value={form.em} onChange={e=>{fe.clear('end_time');set('em',e.target.value)}} style={{...inp,flex:1,...(fe.errors.end_time?{borderColor:'var(--color-danger)',boxShadow:'0 0 0 1px var(--color-danger)'}:{})}}>{mins.map(m=><option key={m} value={m}>{m}</option>)}</select></div></FormField>
         </div>
         <div><label style={lbl}>Role for this shift</label><select value={form.role} onChange={e=>set('role',e.target.value)} style={inp}>{['officer','corporal','sergeant','lieutenant'].map(r=><option key={r} value={r}>{ROLE_LABELS[r]||r}</option>)}</select></div>
         <div style={{display:'flex',alignItems:'center',gap:'12px',padding:'12px',background:'var(--bg-card)',borderRadius:'var(--radius-md)',border:'1px solid var(--border-subtle)'}}>
@@ -862,12 +953,12 @@ function CreateShiftModal({employees,sites,companyId,createdBy,prefillEmpId,pref
         <div style={{padding:'16px 24px',borderTop:'1px solid var(--border)',display:'flex',gap:'10px',flexShrink:0,alignItems:'center'}}>
           <div style={{flex:1,display:'flex',alignItems:'center',gap:'6px',color:'var(--color-success)',fontSize:'12px',fontFamily:'var(--font-condensed)',fontWeight:700,letterSpacing:'0.5px'}}><Icon name="check-circle" size={14} color="var(--color-success)"/>SAVED</div>
           <button onClick={onSaved} style={{height:'44px',background:'transparent',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',color:'var(--text-secondary)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer',padding:'0 20px'}}>DONE</button>
-          <button onClick={()=>{setForm(f=>({employee_id:f.employee_id,site_id:f.site_id,date:f.date,sh:'08',sm:'00',eh:'16',em:'00',role:'officer',is_armed:false,notes:''}));setAddAnotherMode(false);setError(null);setConflict(null)}} style={{height:'44px',background:'var(--accent)',border:'none',borderRadius:'var(--radius-md)',color:'var(--text-inverse)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer',padding:'0 20px'}}>ADD ANOTHER</button>
+          <button onClick={()=>{setForm(f=>({employee_id:f.employee_id,site_id:f.site_id,date:f.date,sh:'08',sm:'00',eh:'16',em:'00',role:'officer',is_armed:false,notes:''}));setAddAnotherMode(false);setError(null);fe.reset();setConflict(null)}} style={{height:'44px',background:'var(--accent)',border:'none',borderRadius:'var(--radius-md)',color:'var(--text-inverse)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer',padding:'0 20px'}}>ADD ANOTHER</button>
         </div>
       ):(
         <div style={{padding:'16px 24px',borderTop:'1px solid var(--border)',display:'flex',gap:'10px',flexShrink:0}}>
           <button onClick={onClose} style={{flex:1,height:'44px',background:'transparent',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',color:'var(--text-secondary)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:'pointer'}}>CANCEL</button>
-          <button onClick={handleSave} disabled={saving} style={{flex:2,height:'44px',background:saving?'var(--accent-dark)':'var(--accent)',border:'none',borderRadius:'var(--radius-md)',color:'var(--text-inverse)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:saving?'not-allowed':'pointer'}}>{saving?'SAVING...':'SAVE SHIFT'}</button>
+          <button onClick={handleSave} disabled={saving} style={{flex:2,height:'44px',background:saving?'var(--accent-dark)':'var(--accent)',border:'none',borderRadius:'var(--radius-md)',color:'var(--text-inverse)',fontFamily:'var(--font-condensed)',fontSize:'13px',fontWeight:700,cursor:saving?'not-allowed':'pointer'}}>{saving?'SAVING...':editShift?'SAVE CHANGES':'SAVE SHIFT'}</button>
         </div>
       )}
     </div>
@@ -906,7 +997,7 @@ function CopyShiftModal({ shift, shifts, companyId, createdBy, otSettings, empNa
     return s
   }, [shifts, shift.employee_id])
 
-  const shiftDuration = (new Date(shift.end_time) - new Date(shift.start_time)) / 3600000
+  const shiftDuration = shiftHours(shift.start_time, shift.end_time) || 0
 
   function toggleDay(d) {
     const k = d.toDateString()
@@ -932,7 +1023,7 @@ function CopyShiftModal({ shift, shifts, companyId, createdBy, otSettings, empNa
         .eq('company_id', companyId).eq('employee_id', shift.employee_id)
         .neq('status', 'cancelled').gte('start_time', ws.toISOString()).lt('start_time', we.toISOString())
       const currentHours = (data||[]).reduce((acc, s) =>
-        acc + (s.start_time&&s.end_time ? (new Date(s.end_time)-new Date(s.start_time))/3600000 : 0), 0)
+        acc + (shiftHours(s.start_time, s.end_time) || 0), 0)
       const newHours = count * shiftDuration
       const projected = currentHours + newHours
       if (projected > threshold) {
@@ -958,18 +1049,14 @@ function CopyShiftModal({ shift, shifts, companyId, createdBy, otSettings, empNa
   async function doSaveCopies(selDateObjs) {
     setSaving(true)
     try {
-      const origStart = new Date(shift.start_time)
-      const origEnd   = new Date(shift.end_time)
-      const sh = String(origStart.getHours()).padStart(2,'0')
-      const sm = String(origStart.getMinutes()).padStart(2,'0')
-      const eh = String(origEnd.getHours()).padStart(2,'0')
-      const em = String(origEnd.getMinutes()).padStart(2,'0')
+      // Same wall-clock times on each chosen day; an overnight shift ends the next day.
+      const { sh, sm, eh, em } = shiftFormTimes(shift)
       const rows = (selDateObjs || weekDays.filter(d => selectedDays.has(d.toDateString()))).map(date => {
-        const ds = date.toISOString().split('T')[0]
+        const { start, end } = buildShiftTimes({ date: dateKey(date), sh, sm, eh, em })
         return {
           company_id: companyId, employee_id: shift.employee_id, site_id: shift.site_id,
-          start_time: new Date(`${ds}T${sh}:${sm}:00`).toISOString(),
-          end_time:   new Date(`${ds}T${eh}:${em}:00`).toISOString(),
+          start_time: start.toISOString(),
+          end_time:   end.toISOString(),
           role: shift.role, is_armed: shift.is_armed, notes: shift.notes||null,
           status: 'draft', created_by: createdBy,
         }
@@ -979,7 +1066,7 @@ function CopyShiftModal({ shift, shifts, companyId, createdBy, otSettings, empNa
       toast(`${rows.length} shift${rows.length!==1?'s':''} copied`)
       onSaved()
     } catch (err) {
-      toast('Failed to copy shifts', 'error')
+      toast(shiftWriteError(err, 'Failed to copy shifts'), 'error')
     } finally {
       setSaving(false)
     }
@@ -1152,10 +1239,7 @@ function SwapRequestModal({ companyId, employee, shifts, employees, allShifts, o
           </select>
         </div>
         <div style={{marginBottom:'12px'}}><div style={lbl}>Swap With (optional)</div>
-          <select style={inpS} value={form.target_employee_id} onChange={e=>setForm(p=>({...p,target_employee_id:e.target.value,target_shift_id:''}))}>
-            <option value="">Any available officer</option>
-            {employees.filter(e=>e.id!==employee?.id).map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-          </select>
+          <EmployeeCombobox employees={employees.filter(e=>e.id!==employee?.id)} value={form.target_employee_id} onChange={v=>setForm(p=>({...p,target_employee_id:v,target_shift_id:''}))} placeholder="Any available officer" aria-label="Swap with"/>
         </div>
         {targetShifts.length>0&&<div style={{marginBottom:'12px'}}><div style={lbl}>Their Shift</div>
           <select style={inpS} value={form.target_shift_id} onChange={e=>setForm(p=>({...p,target_shift_id:e.target.value}))}>
@@ -1233,9 +1317,7 @@ function AvailabilityPanel({ companyId, profile, employees, canEdit }) {
     <div style={{flex:1,overflowY:'auto',padding:'20px'}}>
       {canEdit && (
         <div style={{marginBottom:'16px'}}>
-          <select style={{background:'var(--bg-input)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'10px 12px',fontSize:'13px',color:'var(--text-primary)',outline:'none',fontFamily:'var(--font-body)',cursor:'pointer'}} value={viewEmpId||''} onChange={e=>setViewEmpId(e.target.value)}>
-            {employees.map(e=><option key={e.id} value={e.id}>{e.first_name} {e.last_name}</option>)}
-          </select>
+          <EmployeeCombobox employees={employees} value={viewEmpId||''} onChange={v=>{ if (v) setViewEmpId(v) }} clearable={false} placeholder="Select employee..." aria-label="Employee" style={{minWidth:'220px'}}/>
         </div>
       )}
       <div style={{overflowX:isMobile?'auto':'visible'}}>
@@ -1275,11 +1357,12 @@ function AvailabilityPanel({ companyId, profile, employees, canEdit }) {
 // ── Auto-Assign Modal ─────────────────────────────────────────────────────────
 
 function AutoAssignModal({ employees, sites, shifts, companyId, createdBy, onClose, onSaved }) {
-  const today = new Date().toISOString().split('T')[0]
+  const today = dateKey(new Date())
   const [form, setForm] = useState({ site_id:'', date:today, sh:'08', sm:'00', eh:'16', em:'00', role:'officer', count:1 })
   const [preview, setPreview] = useState(null)
   const [saving, setSaving]   = useState(false)
   const [error, setError]     = useState(null)
+  const fe = useFieldErrors()
   const set = (k,v) => setForm(f=>({...f,[k]:v}))
 
   const hrs  = Array.from({length:24},(_,i)=>String(i).padStart(2,'0'))
@@ -1288,15 +1371,17 @@ function AutoAssignModal({ employees, sites, shifts, companyId, createdBy, onClo
   const lbl  = { fontSize:'11px', color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'1px', fontFamily:'var(--font-condensed)', display:'block', marginBottom:'6px' }
 
   function findCandidates() {
-    if (!form.site_id || !form.date) { setError('Select a site and date.'); return }
     setError(null)
-    const start = new Date(form.date+'T'+form.sh+':'+form.sm+':00')
-    const end   = new Date(form.date+'T'+form.eh+':'+form.em+':00')
-    if (end<=start) { setError('End time must be after start.'); return }
+    const { start, end, same, valid } = buildShiftTimes(form)
+    if (!fe.check({
+      site_id: requireText(form.site_id, 'Choose a site.'),
+      date: requireText(form.date, 'Choose a date.') || (valid ? null : 'Enter a valid date.'),
+      end_time: valid && same ? 'The end time cannot be the same as the start time.' : null,
+    })) return
+    // Anyone whose shift overlaps this one (including overnight shifts) is busy.
     const alreadyScheduled = new Set(
       shifts.filter(s => {
-        const sDate = s.start_time?.slice(0,10)
-        if (sDate !== form.date) return false
+        if (s.status === 'cancelled' || !s.start_time || !s.end_time) return false
         const sStart=new Date(s.start_time), sEnd=new Date(s.end_time)
         return start<sEnd && end>sStart
       }).map(s=>s.employee_id)
@@ -1321,7 +1406,7 @@ function AutoAssignModal({ employees, sites, shifts, companyId, createdBy, onClo
       if (error) throw error
       onSaved()
     } catch(e) {
-      setError(e?.message || 'Failed to assign shifts')
+      setError(shiftWriteError(e, 'Failed to assign shifts'))
     } finally {
       setSaving(false)
     }
@@ -1341,10 +1426,10 @@ function AutoAssignModal({ employees, sites, shifts, companyId, createdBy, onClo
         <div style={{flex:1,overflowY:'auto',padding:'20px 24px',display:'flex',flexDirection:'column',gap:'14px'}}>
           {error && <div style={{background:'var(--color-danger-bg)',border:'1px solid rgba(224,85,85,0.3)',borderRadius:'var(--radius-md)',padding:'10px 14px',fontSize:'13px',color:'var(--color-danger)'}}>{error}</div>}
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'12px'}}>
-            <div><label style={lbl}>Site *</label><select style={inp} value={form.site_id} onChange={e=>set('site_id',e.target.value)}><option value="">Select site...</option>{sites.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
-            <div><label style={lbl}>Date *</label><input type="date" style={inp} value={form.date} onChange={e=>set('date',e.target.value)}/></div>
+            <FormField label="Site" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('site_id')}><SiteCombobox sites={sites} value={form.site_id} onChange={v=>set('site_id',v)} placeholder="Select site..." aria-label="Site"/></FormField>
+            <FormField label="Date" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('date')}><input type="date" style={inp} value={form.date} onChange={e=>set('date',e.target.value)}/></FormField>
             <div><label style={lbl}>Start Time</label><div style={{display:'flex',gap:'6px'}}><select style={{...inp,flex:1}} value={form.sh} onChange={e=>set('sh',e.target.value)}>{hrs.map(h=><option key={h}>{h}</option>)}</select><select style={{...inp,flex:1}} value={form.sm} onChange={e=>set('sm',e.target.value)}>{mins.map(m=><option key={m}>{m}</option>)}</select></div></div>
-            <div><label style={lbl}>End Time</label><div style={{display:'flex',gap:'6px'}}><select style={{...inp,flex:1}} value={form.eh} onChange={e=>set('eh',e.target.value)}>{hrs.map(h=><option key={h}>{h}</option>)}</select><select style={{...inp,flex:1}} value={form.em} onChange={e=>set('em',e.target.value)}>{mins.map(m=><option key={m}>{m}</option>)}</select></div></div>
+            <FormField label={<>End Time{buildShiftTimes(form).overnight&&<span style={{marginLeft:'6px',color:'var(--accent)',textTransform:'none',letterSpacing:0,fontWeight:700}}>ends next day</span>}</>} labelStyle={lbl} style={{marginBottom:0}} {...fe.field('end_time')}><div style={{display:'flex',gap:'6px'}}><select style={{...inp,flex:1}} value={form.eh} onChange={e=>{fe.clear('end_time');set('eh',e.target.value)}}>{hrs.map(h=><option key={h}>{h}</option>)}</select><select style={{...inp,flex:1}} value={form.em} onChange={e=>{fe.clear('end_time');set('em',e.target.value)}}>{mins.map(m=><option key={m}>{m}</option>)}</select></div></FormField>
             <div><label style={lbl}>Role</label><select style={inp} value={form.role} onChange={e=>set('role',e.target.value)}><option value="any">Any available</option>{['officer','corporal','sergeant','lieutenant'].map(r=><option key={r} value={r}>{ROLE_LABELS[r]||r}</option>)}</select></div>
             <div><label style={lbl}>Officers Needed</label><input type="number" min="1" max="20" style={inp} value={form.count} onChange={e=>set('count',Math.max(1,Math.min(20,Number(e.target.value))))}/></div>
           </div>
@@ -1394,6 +1479,8 @@ function ShiftBidsPanel({ companyId, profile, employees, sites, canPost, otSetti
   const [showNew, setShowNew]   = useState(false)
   const [form, setForm]         = useState({ site_id:'', date:'', sh:'08', sm:'00', eh:'16', em:'00', role:'officer', bonus:'' })
   const [saving, setSaving]     = useState(false)
+  const [bidError, setBidError] = useState(null)
+  const fe = useFieldErrors()
   const [myEmpId, setMyEmpId]   = useState(null)
   const [applications, setApplications] = useState([])
   const [otBidPending, setOtBidPending] = useState(null)
@@ -1415,15 +1502,20 @@ function ShiftBidsPanel({ companyId, profile, employees, sites, canPost, otSetti
   }, { setLoading })
   useEffect(() => { if (!companyId) return; load(); supabase.from('employee').select('id').eq('user_id',profile.id).single().then(({data})=>setMyEmpId(data?.id)) }, [companyId])
   async function postBid() {
-    if (!form.site_id||!form.date) return
+    setBidError(null)
+    const { start, end, same, valid } = buildShiftTimes(form)
+    if (!fe.check({
+      site_id: requireText(form.site_id, 'Choose a site.'),
+      date: requireText(form.date, 'Choose a date.') || (valid ? null : 'Enter a valid date.'),
+      end_time: valid && same ? 'The end time cannot be the same as the start time.' : null,
+    })) return
     setSaving(true)
     try {
-      const start = new Date(form.date+'T'+form.sh+':'+form.sm+':00')
-      const end   = new Date(form.date+'T'+form.eh+':'+form.em+':00')
       const { error } = await supabase.from('shift_bid').insert({ company_id:companyId, site_id:form.site_id, start_time:start.toISOString(), end_time:end.toISOString(), role:form.role, bonus:Number(form.bonus)||0, status:'open' })
       if (error) throw error
       setShowNew(false); load()
     } catch(e) {
+      setBidError(readableError(e, { fallback:'Could not post this shift. Please try again.' }))
     } finally {
       setSaving(false)
     }
@@ -1464,13 +1556,14 @@ function ShiftBidsPanel({ companyId, profile, employees, sites, canPost, otSetti
       {showNew && (
         <div style={{background:'var(--bg-card)',border:'1px solid var(--border-subtle)',borderRadius:'var(--radius-md)',padding:'16px',marginBottom:'16px'}}>
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px',marginBottom:'10px'}}>
-            <div><label style={lbl}>Site *</label><select style={inp} value={form.site_id} onChange={e=>setForm(f=>({...f,site_id:e.target.value}))}><option value="">Select...</option>{sites.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
-            <div><label style={lbl}>Date *</label><input type="date" style={inp} value={form.date} onChange={e=>setForm(f=>({...f,date:e.target.value}))}/></div>
+            <FormField label="Site" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('site_id')}><SiteCombobox sites={sites} value={form.site_id} onChange={v=>setForm(f=>({...f,site_id:v}))} placeholder="Select site..." aria-label="Site"/></FormField>
+            <FormField label="Date" required labelStyle={lbl} style={{marginBottom:0}} {...fe.field('date')}><input type="date" style={inp} value={form.date} onChange={e=>setForm(f=>({...f,date:e.target.value}))}/></FormField>
             <div><label style={lbl}>Start</label><div style={{display:'flex',gap:'4px'}}><select style={{...inp,flex:1}} value={form.sh} onChange={e=>setForm(f=>({...f,sh:e.target.value}))}>{hrs.map(h=><option key={h}>{h}</option>)}</select><select style={{...inp,flex:1}} value={form.sm} onChange={e=>setForm(f=>({...f,sm:e.target.value}))}>{mins.map(m=><option key={m}>{m}</option>)}</select></div></div>
-            <div><label style={lbl}>End</label><div style={{display:'flex',gap:'4px'}}><select style={{...inp,flex:1}} value={form.eh} onChange={e=>setForm(f=>({...f,eh:e.target.value}))}>{hrs.map(h=><option key={h}>{h}</option>)}</select><select style={{...inp,flex:1}} value={form.em} onChange={e=>setForm(f=>({...f,em:e.target.value}))}>{mins.map(m=><option key={m}>{m}</option>)}</select></div></div>
+            <FormField label={<>End{buildShiftTimes(form).overnight&&<span style={{marginLeft:'6px',color:'var(--accent)',textTransform:'none',letterSpacing:0,fontWeight:700}}>ends next day</span>}</>} labelStyle={lbl} style={{marginBottom:0}} {...fe.field('end_time')}><div style={{display:'flex',gap:'4px'}}><select style={{...inp,flex:1}} value={form.eh} onChange={e=>{fe.clear('end_time');setForm(f=>({...f,eh:e.target.value}))}}>{hrs.map(h=><option key={h}>{h}</option>)}</select><select style={{...inp,flex:1}} value={form.em} onChange={e=>{fe.clear('end_time');setForm(f=>({...f,em:e.target.value}))}}>{mins.map(m=><option key={m}>{m}</option>)}</select></div></FormField>
             <div><label style={lbl}>Role</label><select style={inp} value={form.role} onChange={e=>setForm(f=>({...f,role:e.target.value}))}>{['officer','corporal','sergeant'].map(r=><option key={r} value={r}>{r}</option>)}</select></div>
             <div><label style={lbl}>Bonus ($)</label><input type="number" min="0" style={inp} value={form.bonus} onChange={e=>setForm(f=>({...f,bonus:e.target.value}))} placeholder="0"/></div>
           </div>
+          {bidError&&<div role="alert" style={{fontSize:'12px',color:'var(--color-danger)',marginBottom:'8px'}}>{bidError}</div>}
           <div style={{display:'flex',gap:'8px'}}>
             <button style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent)',color:'var(--text-inverse)',border:'none',borderRadius:'var(--radius-sm)',padding:'0 14px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,cursor:'pointer',opacity:(!form.site_id||!form.date||saving)?0.6:1}} onClick={postBid} disabled={!form.site_id||!form.date||saving}>{saving?'POSTING...':'POST BID'}</button>
             <button style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'transparent',color:'var(--text-secondary)',border:'1px solid var(--border)',borderRadius:'var(--radius-sm)',padding:'0 12px',height:'36px',fontFamily:'var(--font-condensed)',fontSize:'12px',cursor:'pointer'}} onClick={()=>setShowNew(false)}>CANCEL</button>
