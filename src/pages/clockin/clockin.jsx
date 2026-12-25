@@ -45,6 +45,10 @@ function fmtDuration(start, end) {
 
 const STEPS = { IDLE:'idle', LOADING:'loading', NO_SHIFT:'no_shift', READY_IN:'ready_in', PHOTO_IN:'photo_in', GPS_IN:'gps_in', GPS_FAIL:'gps_fail', GEOFENCE_WARN:'geofence_warn', CLOCKED_IN:'clocked_in', READY_OUT:'ready_out', PHOTO_OUT:'photo_out', GPS_OUT:'gps_out', COMPLETE:'complete' }
 
+// An open timesheet is found by its clock-in time, not its date, so an overnight
+// shift can still clock out after midnight.
+const OPEN_TIMESHEET_LOOKBACK_MS = 24 * 60 * 60 * 1000
+
 export default function ClockIn() {
   const { profile } = useAuth()
   const toast = useToast()
@@ -100,7 +104,7 @@ export default function ClockIn() {
     const today = new Date()
     const startOfDay = new Date(today); startOfDay.setHours(0,0,0,0)
     const endOfDay   = new Date(today); endOfDay.setHours(23,59,59,999)
-    const { data: openTs } = await supabase.from('timesheet').select('*, shift:shift_id(*)').eq('employee_id', empData.id).eq('company_id', profile.company_id).eq('status','pending').is('clock_out', null).gte('date', startOfDay.toISOString().split('T')[0]).maybeSingle()
+    const { data: openTs } = await supabase.from('timesheet').select('*, shift:shift_id(*)').eq('employee_id', empData.id).eq('company_id', profile.company_id).eq('status','pending').is('clock_out', null).gte('clock_in', new Date(Date.now() - OPEN_TIMESHEET_LOOKBACK_MS).toISOString()).order('clock_in', { ascending: false }).limit(1).maybeSingle()
     if (openTs) {
       setTimesheet(openTs)
       if (openTs.site_id) { const { data: sd } = await supabase.from('site').select('*').eq('id', openTs.site_id).single(); setSite(sd) }

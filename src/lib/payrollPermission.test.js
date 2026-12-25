@@ -36,7 +36,13 @@ describe('Close Period', () => {
     expect(ts).toContain("supabase.rpc('close_pay_period'")
     expect(ts).not.toContain("update({ status:'closed' })")
   })
-  it('No Show All reports insert errors instead of claiming success', () => {
-    expect(ts).toContain('const failed = results.find(r => r.error)')
+  it('No Show All is removed (the database has no no_show status)', () => {
+    expect(ts).not.toContain('noShowAll')
+    expect(ts).not.toContain("status: 'no_show'")
+  })
+  it('clock-out finds the open timesheet by clock-in time, not date', () => {
+    const ci = read('../pages/clockin/clockin.jsx')
+    expect(ci).toContain(".gte('clock_in', new Date(Date.now() - OPEN_TIMESHEET_LOOKBACK_MS).toISOString())")
+    expect(ci).not.toContain(".gte('date', startOfDay")
   })
 })

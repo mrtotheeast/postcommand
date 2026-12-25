@@ -65,7 +65,6 @@ export default function Timesheets() {
   const [dateTo, setDateTo]             = useState('')
   const [view, setView]                 = useState('list')
   const [closingPeriod, setClosingPeriod] = useState(false)
-  const [noShowing, setNoShowing]         = useState(false)
   const [periodMsg, setPeriodMsg]         = useState(null)
   const [manualOpen, setManualOpen]       = useState(false)
   const payPeriod = getCurrentPayPeriod()
@@ -147,7 +146,6 @@ export default function Timesheets() {
   const periodHours = periodSheets.filter(t=>t.status==='approved').reduce((a,t)=>a+(Number(t.total_hours)||0),0)
   // Closing a period stamps period_closed_at on its approved timesheets (status
   // stays 'approved'; the status column has no 'closed' value).
-  const periodClosed = periodSheets.length > 0 && periodSheets.every(t => t.period_closed_at || t.status === 'rejected')
   const closableCount = periodSheets.filter(t => t.status === 'approved' && !t.period_closed_at).length
 
   async function closePeriod() {
@@ -162,28 +160,6 @@ export default function Timesheets() {
       setPeriodMsg({ ok:false, text: readableError(e, { fallback: 'Failed to close period.' }) })
     } finally {
       setClosingPeriod(false)
-    }
-  }
-
-  async function noShowAll() {
-    setNoShowing(true); setPeriodMsg(null)
-    const presentEmpIds = new Set(periodSheets.map(t=>t.employee_id))
-    const absent = employees.filter(e => !presentEmpIds.has(e.id))
-    if (absent.length === 0) { setNoShowing(false); setPeriodMsg({ ok:false, text:'All employees have timesheets this period.' }); return }
-    const periodStart = payPeriod.start.toISOString().split('T')[0]
-    try {
-      const results = await Promise.all(absent.map(e => supabase.from('timesheet').insert({
-        company_id: profile.company_id, employee_id: e.id,
-        date: periodStart, status: 'no_show', notes: 'Auto-marked no show for pay period close'
-      })))
-      const failed = results.find(r => r.error)
-      if (failed) throw failed.error
-      setPeriodMsg({ ok:true, text:`${absent.length} employees marked no show.` }); loadAll()
-      setTimeout(()=>setPeriodMsg(null), 3000)
-    } catch(e) {
-      setPeriodMsg({ ok:false, text: readableError(e, { fallback: 'Failed to mark no shows.' }) })
-    } finally {
-      setNoShowing(false)
     }
   }
 
@@ -225,10 +201,6 @@ export default function Timesheets() {
               style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--accent-bg)',border:'1px solid var(--accent-border)',borderRadius:'var(--radius-sm)',color:'var(--accent)',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,letterSpacing:'1px',cursor:'pointer',padding:'0 14px',height:'36px',opacity:periodSheets.filter(t=>t.status==='approved').length===0?0.5:1}}>
               <Icon name="check-circle" size={13}/>{closingPeriod?'CLOSING...':'CLOSE PERIOD'}
             </button>}
-            <button onClick={noShowAll} disabled={noShowing||!periodClosed}
-              style={{display:'inline-flex',alignItems:'center',gap:'6px',background:'var(--color-warning-bg)',border:'1px solid rgba(232,148,58,0.3)',borderRadius:'var(--radius-sm)',color:'var(--color-warning)',fontFamily:'var(--font-condensed)',fontSize:'12px',fontWeight:700,letterSpacing:'1px',cursor:'pointer',padding:'0 14px',height:'36px',opacity:!periodClosed?0.5:1}}>
-              <Icon name="alert-circle" size={13}/>{noShowing?'MARKING...':'NO SHOW ALL'}
-            </button>
           </div>
         )}
       </div>
